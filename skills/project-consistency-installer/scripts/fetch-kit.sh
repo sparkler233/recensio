@@ -273,8 +273,26 @@ mkdir -p "$cache_root"
 
 distribution_dir="$cache_root/distribution"
 [ ! -L "$distribution_dir" ] || fail "refusing symlinked cache distribution"
+cache_valid=0
 if [ -e "$distribution_dir" ]; then
-  validate_distribution "$distribution_dir"
+  if [ "$offline" -eq 1 ]; then
+    validate_distribution "$distribution_dir"
+    cache_valid=1
+  else
+    # An older or damaged cache (for example from a preview release) must not block
+    # fetching: it is replaced only after the new release passes verification.
+    # Probe in a subshell outside any condition so errexit stays active inside it.
+    set +e
+    ( set -e; trap cleanup EXIT; validate_distribution "$distribution_dir" ) >/dev/null 2>&1
+    cache_probe=$?
+    set -e
+    if [ "$cache_probe" -eq 0 ]; then
+      validate_distribution "$distribution_dir"
+      cache_valid=1
+    else
+      printf 'fetch-kit: cached distribution is outdated or invalid; it will be replaced\n' >&2
+    fi
+  fi
 fi
 
 if [ "$offline" -eq 1 ]; then
@@ -338,7 +356,7 @@ fi
 new_commit="$validated_commit"
 new_ref="$validated_ref"
 
-if [ -d "$distribution_dir" ] \
+if [ "$cache_valid" -eq 1 ] \
   && [ "$new_commit" = "$(metadata_value source_commit "$distribution_dir/DISTRIBUTION-METADATA.txt")" ] \
   && [ "$new_ref" = "$(metadata_value source_ref "$distribution_dir/DISTRIBUTION-METADATA.txt")" ]; then
   printf 'fetch-kit: cached release already current\n' >&2
