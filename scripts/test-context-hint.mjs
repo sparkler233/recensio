@@ -1,0 +1,102 @@
+#!/usr/bin/env node
+// 一致性机制 version: 2026-10-03
+// 用量提示 hook 的回归测试:Claude Code 记录格式、默认线、过线只提示一次、压缩后重新计、线可配置、子代理不算、认不出就静默。
+// 运行:node scripts/test-context-hint.mjs
+
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import process from "node:process";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const HOOK = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", ".agents", "hooks", "context-hint.mjs");
+const temps = [];
+const git = (cwd, ...args) => {
+  const r = spawnSync("git", args, { cwd, encoding: "utf8" });
+  assert.equal(r.status, 0, `git ${args.join(" ")}: ${r.stderr}`);
+  return r.stdout.trim();
+};
+function hook(input, cwd) {
+  const r = spawnSync(process.execPath, [HOOK], { cwd, encoding: "utf8", input: typeof input === "string" ? input : JSON.stringify(input) });
+  assert.equal(r.status, 0, `hook exited ${r.status}: ${r.stderr}`);
+  assert.equal(r.stderr, "", "hook 不往 stderr 写东西");
+  assert.doesNotMatch(r.stdout, /[^\x00-\x7f]/, "输出只用 ASCII");
+  return r.stdout ? JSON.parse(r.stdout) : null;
+}
+const text = (o) => (o ? o.hookSpecificOutput.additionalContext : null);
+const row = (used, extra = {}) => JSON.stringify({ type: "assistant", isSidechain: false, message: { model: "m", usage: { input_tokens: 2, cache_creation_input_tokens: 1000, cache_read_input_tokens: used - 1500, output_tokens: 498 } }, ...extra });
+const noise = JSON.stringify({ type: "user", message: { content: "正文".repeat(200) } });
+const codexRow = JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: { last_token_usage: { total_tokens: 250000 }, model_context_window: 258400 } } });
+
+try {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "pck-context-hint-测试-"));
+  temps.push(repo);
+  git(repo, "init", "-q", "-b", "main");
+  for (const [k, v] of [["user.name", "Fixture"], ["user.email", "fixture@example.invalid"], ["projectConsistency.canonicalBranch", "main"]]) git(repo, "config", k, v);
+  fs.writeFileSync(path.join(repo, "a.md"), "a\n");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-qm", "初始");
+  const log = path.join(repo, "..", `${path.basename(repo)}-session.jsonl`);
+  temps.push(log);
+  const append = (...rows) => fs.appendFileSync(log, rows.join("\n") + "\n");
+  const ask = (session = "s1") => hook({ session_id: session, transcript_path: log, cwd: repo, hook_event_name: "UserPromptSubmit" }, repo);
+
+  // 默认一条线 45 万:没过线不提示;过线提示一次;同一条线不再提示
+  fs.writeFileSync(log, "");
+  append(noise, row(300000), noise);
+  assert.equal(ask(), null, "没过线不提示");
+  append(row(460000), row(900000, { isSidechain: true }), JSON.stringify({ type: "attachment" }));
+  const first = ask();
+  assert.equal(first.systemMessage, first.hookSpecificOutput.additionalContext, "同一段文字给用户也给模型");
+  assert.equal(first.hookSpecificOutput.hookEventName, "UserPromptSubmit");
+  assert.match(text(first), /^\[一致性机制\] 本会话的上下文已用约 46 万 token。手上的事到一个段落时,向用户建议收尾\(wrapup\);/, "按 token 数提示;子代理的用量不算");
+  assert.match(text(first), /要不要收尾由用户决定。$/, "主线上不附分支那一句");
+  assert.equal(ask(), null, "同一条线只提示一次");
+  append(row(480000));
+  assert.equal(ask(), null, "还在同一条线内");
+  // 压缩后用量回落:不提示,重新计;再次过线时再提示
+  append(row(60000));
+  assert.equal(ask(), null, "用量回落不提示");
+  append(row(455000));
+  assert.match(text(ask()), /已用约 46 万 token/, "压缩后再次过线,重新提示");
+  // 另一个会话各记各的
+  assert.match(text(ask("s2")), /已用约 46 万 token/, "去重按会话分开");
+  assert.equal(ask("s2"), null);
+
+  // 线可以配置,可以有几条
+  git(repo, "config", "projectConsistency.contextHintTokens", "120000,500000");
+  append(row(130000));
+  assert.match(text(ask("c1")), /已用约 13 万 token/);
+  append(row(510000));
+  assert.match(text(ask("c1")), /已用约 51 万 token/, "过了第二条线再提示一次");
+  git(repo, "config", "projectConsistency.contextHintTokens", "600000");
+  assert.equal(ask("c2"), null, "线改成 60 万后 51 万不提示");
+  git(repo, "config", "--unset", "projectConsistency.contextHintTokens");
+
+  // 任务分支上多一句
+  git(repo, "switch", "-q", "-c", "task/x");
+  assert.match(text(ask("c3")), /在任务分支上,收尾就是做一次检查点,不等确认。$/);
+  git(repo, "switch", "-q", "main");
+
+  // 认不出、读不到、不在仓库里:都静默
+  fs.writeFileSync(log, "不是 JSON\n{\"type\":\"other\"}\n" + codexRow + "\n");
+  assert.equal(ask("g1"), null, "没有 Claude Code 用量记录时静默(Codex 的记录不认)");
+  assert.equal(hook({ session_id: "g2", transcript_path: path.join(repo, "没有这个文件.jsonl"), cwd: repo }, repo), null);
+  assert.equal(hook({ session_id: "g3", cwd: repo }, repo), null, "输入里没有记录路径时静默");
+  assert.equal(hook("", repo), null, "没有输入时静默");
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), "pck-context-hint-外-"));
+  temps.push(outside);
+  fs.writeFileSync(log, row(500000) + "\n");
+  assert.equal(hook({ session_id: "g4", transcript_path: log, cwd: outside }, outside), null, "不在 Git 仓库里时不提示(没处记去重)");
+  // 记录很大时只读末尾
+  fs.writeFileSync(log, [row(500000), ...Array.from({ length: 6000 }, () => noise), row(100000), ""].join("\n"));
+  assert.equal(ask("big"), null, "以最后一条用量为准");
+
+  assert.equal(git(repo, "status", "--porcelain"), "", "不往工作区写东西");
+  assert.doesNotMatch(fs.readFileSync(HOOK, "utf8"), /决策 ?\d/, "分发文件不写套件仓库的决策编号");
+  console.log("context hint: all checks passed");
+} finally {
+  for (const t of temps) fs.rmSync(t, { recursive: true, force: true });
+}

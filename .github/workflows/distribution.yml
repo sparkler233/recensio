@@ -25,6 +25,8 @@ jobs:
         run: node scripts/test-startup-check.mjs
       - name: Test compact feedback
         run: node scripts/test-compact-feedback.mjs
+      - name: Test context hint
+        run: node scripts/test-context-hint.mjs
       - name: Test synced guard
         run: node scripts/test-synced-guard.mjs
       - name: Test synced ref
@@ -64,6 +66,8 @@ jobs:
         run: node scripts/test-startup-check.mjs
       - name: Test compact feedback
         run: node scripts/test-compact-feedback.mjs
+      - name: Test context hint
+        run: node scripts/test-context-hint.mjs
       - name: Test synced guard
         run: node scripts/test-synced-guard.mjs
       - name: Test synced ref

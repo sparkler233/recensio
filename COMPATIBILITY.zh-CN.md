@@ -15,7 +15,7 @@
 | 用户入口 | catchup / wrapup(Claude Code `/catchup` `/wrapup`,Codex `$catchup` `$wrapup`),说「收尾」即 wrapup;安装入口 `/引入一致性机制` 与安装器 Skill |
 | 关键行为 | catchup 只读;wrapup 在主线上确认后本地提交、不推送;`synced` 只在主线上、检查通过后推进;没有可靠基线时不猜 |
 | Git 本地状态 | 收尾指针 `refs/pck/synced`;主线配置 `projectConsistency.canonicalBranch` |
-| hook 接线 | 每轮提示(UserPromptSubmit)与压缩后提醒(SessionStart)两项;Claude Code 接 `.claude/settings.json`,Codex 接 `.codex/hooks.json`,Windows 经 `run-hook.ps1`;升级保留用户其他 hook |
+| hook 接线 | 每轮提示(UserPromptSubmit)与压缩后提醒(SessionStart)两项;Claude Code 接 `.claude/settings.json`,Codex 接 `.codex/hooks.json`,Windows 经 `run-hook.ps1`;升级保留用户其他 hook。Claude Code 另接的用量提示属于实验性范围 |
 | 面向用户的命令 | 获取脚本 `fetch-kit.sh` / `.ps1` 的 `--release TAG\|latest`、`--cache-dir`、`--offline`、`--verify-dir`;hook 自检 `node .agents/hooks/selfcheck.mjs` |
 | 版本身份 | `VERSION` 写 SemVer,修订日期标记与之分开;获取脚本依赖的 Release 资产名与校验方式不静默改变 |
 
@@ -28,7 +28,7 @@
 | 范围 | 当前状态 |
 | --- | --- |
 | 并行协作的开工、同步、合并、退出,任务检查点与相关变化提示 | 已提供实验性实现;对其他任务分支进行中改动的普遍感知仍是后续探索 |
-| 按上下文用量提醒保存 | 仅内部试用,不随套件分发 |
+| 按上下文用量提醒保存 | 已提供实验性实现,只在 Claude Code 接线(`context-hint.mjs`,线由 `projectConsistency.contextHintTokens` 配置);读的是宿主没有公开约定的会话记录,宿主改了格式时会静默不提示 |
 | 跨 Session 通信与自动协调 | 研究方向,有实验材料,尚非产品能力 |
 | 脚本无法恢复时由 Agent 手工完成保存流程 | 尚未实现,列为后续实验方向;当前不开放手工接管 Git 操作 |
 

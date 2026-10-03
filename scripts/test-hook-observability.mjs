@@ -113,10 +113,11 @@ try {
   assert.equal(report.passed, true, JSON.stringify(failed(report)));
   assert.equal(report.failures_since_last_ok.count, 100, "自检先报出之前的失败");
   const ran = report.results.filter((r) => r.status === "ok");
-  assert.equal(ran.length, 4, JSON.stringify(report.results));
+  assert.equal(ran.length, 5, JSON.stringify(report.results));
   for (const host of ["Claude Code", "Codex"]) for (const event of ["UserPromptSubmit", "SessionStart"]) {
     assert.ok(ran.some((r) => r.host === host && r.event === event), `${host} ${event}`);
   }
+  assert.deepEqual(ran.filter((r) => r.hook === "context-hint").map((r) => r.host), ["Claude Code"], "用量提示只在 Claude Code 接线,用过线的会话记录跑出了输出");
   assert.equal(report.results.filter((r) => r.status === "untested").length, 2, "Codex 另一平台的接线注明未测");
   assert.match(logOf(p).at(-1), /\tselfcheck\t-\tok$/);
   assert.equal(overview(p).hook_failures, undefined, "自检通过后 catchup 不再报告");
@@ -156,6 +157,16 @@ try {
   if (process.platform === "win32") assert.match(codexDetail(bad), /没有输出;hook 留下的失败记录:adapter: node exited 1/);
   else assert.match(codexDetail(bad), /退出码 1/);
   fs.writeFileSync(compactPath, compactText);
+
+  // 用量提示可以不接:去掉它的接线不算失败
+  const claudePath = path.join(p, ".claude/settings.json");
+  const claudeText = fs.readFileSync(claudePath, "utf8");
+  const settings = JSON.parse(claudeText);
+  settings.hooks.UserPromptSubmit = settings.hooks.UserPromptSubmit.filter((g) => !JSON.stringify(g).includes("context-hint"));
+  fs.writeFileSync(claudePath, JSON.stringify(settings));
+  report = selfcheck(p, 0);
+  assert.equal(report.results.some((r) => r.hook === "context-hint"), false);
+  fs.writeFileSync(claudePath, claudeText);
 
   // 少接一项、接线文件坏掉
   const codexPath = path.join(p, ".codex/hooks.json");

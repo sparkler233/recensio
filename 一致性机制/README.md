@@ -10,7 +10,7 @@
 
 - **入向**:新会话用 catchup 理解项目整体与工作现场,最低限度检查必要文件与当前宿主接线,简明反馈;具体任务调查留到后续工作;
 - **出向**:收尾用 wrapup 按 guard 给出的基线检查联动、迁出「待提交」决策,一次确认后提交;只有 canonical branch 能推进 `synced`;
-- **兜底**:模型结合对话积累与任务进度自然建议保存,用户掌握节奏(运行规则第三节);上下文压缩后由 SessionStart hook 提醒重读规则,Codex 另给用户简短状态提示,恢复结果由 Agent 重读后说明;
+- **兜底**:模型结合对话积累与任务进度自然建议保存,用户掌握节奏(运行规则第三节);Claude Code 上下文用量过线时由用量提示建议在段落处收尾;上下文压缩后由 SessionStart hook 提醒重读规则,Codex 另给用户简短状态提示,恢复结果由 Agent 重读后说明;
 - **并行**(实验性):各会话在自己的 branch + worktree 上工作,`task.mjs` 负责开工、同步、并进主线与收工,每轮提示在主线变化与本分支相关时报出事实;
 - **底座**:git 是事件源,决策全文与过程历史写在提交正文;PROJECT 只写现状与入口。
 
@@ -31,7 +31,7 @@
 |------|----------|----------------------|
 | catchup / wrapup 行为正本 | `.agents/skills/catchup/`、`.agents/skills/wrapup/` | Codex 与兼容 Harness 从仓库级 Skill 发现;Claude Code 命令也转发到这里 |
 | wrapup 脚本 | `.agents/skills/wrapup/scripts/`(`scope.mjs`、启动静态检查 `startup-check.mjs` 及其联动匹配 `linkage.mjs`、`decisions.mjs`、`synced-guard.mjs`、并行的 `task.mjs`,检查点找法 `checkpoints.mjs`) | Skill 随附的机械步骤;guard 独占 `synced` 的状态迁移,并进主线时由 `task.mjs land --finish` 在主线前进后推进 |
-| hook 逻辑 | `.agents/hooks/`(`parallel-notice.mjs` 每轮提示、`compact-reminder.mjs` 压缩后提醒;`run-hook.ps1` 为 Windows Codex 薄适配器;`selfcheck.mjs` 为 hook 自检;失败留痕在 wrapup 的 `scripts/hook-trace.mjs`) | 宿主接线指向固定 ASCII 路径的跨平台 Node 脚本 |
+| hook 逻辑 | `.agents/hooks/`(`parallel-notice.mjs` 每轮提示、`compact-reminder.mjs` 压缩后提醒、`context-hint.mjs` 用量提示(只接 Claude Code);`run-hook.ps1` 为 Windows Codex 薄适配器;`selfcheck.mjs` 为 hook 自检;失败留痕在 wrapup 的 `scripts/hook-trace.mjs`) | 宿主接线指向固定 ASCII 路径的跨平台 Node 脚本 |
 | 整理细则 | `.agents/skills/wrapup/references/document-maintenance.md` | 只在明确要求整理时由 wrapup 读取 |
 | 安装器行为正本 | `skills/project-consistency-installer/`(含获取脚本) | skills.sh 分发,机器级使用,不进入用户项目 |
 | 干净分发白名单 | `distribution/manifest.txt` | 发布边界独立于源码目录,新增产品文件需显式评审 |

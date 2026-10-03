@@ -12,8 +12,9 @@ const copy=p=>put(p,fs.readFileSync(path.join(source,p==='PROJECT.md'?'templates
 const snapshot=()=>JSON.stringify(fs.readdirSync(root,{recursive:true}).filter(p=>fs.statSync(path.join(root,p)).isFile()).sort().map(p=>[p,fs.readFileSync(path.join(root,p),'base64')]));
 const inspect=(host='codex',platform='linux')=>{const before=snapshot();const out=inspectStartup(root,host,platform);assert.equal(snapshot(),before,'static inspection must not write');return out;};
 const has=(out,code)=>out.issues.some(i=>i.code===code);
+let cfg;
 try {
- for(const p of ['PROJECT.md','一致性机制/运行规则.md','.agents/skills/catchup/SKILL.md',...['scope','synced-guard','synced-ref','checkpoints','linkage','hook-trace'].map(n=>`.agents/skills/wrapup/scripts/${n}.mjs`),...['parallel-notice','compact-reminder'].map(n=>`.agents/hooks/${n}.mjs`),'.agents/hooks/run-hook.ps1','.codex/hooks.json','.claude/settings.json'])copy(p);
+ for(const p of ['PROJECT.md','一致性机制/运行规则.md','.agents/skills/catchup/SKILL.md',...['scope','synced-guard','synced-ref','checkpoints','linkage','hook-trace'].map(n=>`.agents/skills/wrapup/scripts/${n}.mjs`),...['parallel-notice','compact-reminder','context-hint'].map(n=>`.agents/hooks/${n}.mjs`),'.agents/hooks/run-hook.ps1','.codex/hooks.json','.claude/settings.json'])copy(p);
  assert.deepEqual(inspect().issues,[]);assert.deepEqual(inspect().unchecked,[]);
  for (const sourceName of ['.codex/hooks.json','.claude/settings.json']) {
   const current=JSON.parse(fs.readFileSync(path.join(root,sourceName),'utf8'));
@@ -26,11 +27,14 @@ try {
  }
 
  assert.deepEqual(inspect('claude').issues,[]);assert.deepEqual(inspect('codex','win32').issues,[]);
+ // 用量提示只在 Claude Code 接线,接了就查目标文件,没接不算缺失
+ fs.unlinkSync(path.join(root,'.agents/hooks/context-hint.mjs'));assert(has(inspect('claude'),'file_missing'));assert.deepEqual(inspect('codex').issues,[]);copy('.agents/hooks/context-hint.mjs');
+ cfg=JSON.parse(fs.readFileSync(path.join(root,'.claude/settings.json')));cfg.hooks.UserPromptSubmit=cfg.hooks.UserPromptSubmit.filter(g=>!g.hooks[0].args[0].includes('context-hint'));put('.claude/settings.json',JSON.stringify(cfg));assert.deepEqual(inspect('claude').issues,[]);copy('.claude/settings.json');
  put('.claude/settings.json','broken');assert.deepEqual(inspect('codex').issues,[]);assert(has(inspect('claude'),'invalid_json'));copy('.claude/settings.json');
  fs.unlinkSync(path.join(root,'一致性机制/运行规则.md'));assert(has(inspect(),'file_missing'));copy('一致性机制/运行规则.md');
  fs.unlinkSync(path.join(root,'.agents/hooks/parallel-notice.mjs'));assert(has(inspect(),'file_missing'));copy('.agents/hooks/parallel-notice.mjs');
  put('.codex/hooks.json','{');assert(has(inspect(),'invalid_json'));copy('.codex/hooks.json');
- let cfg=JSON.parse(fs.readFileSync(path.join(root,'.codex/hooks.json')));delete cfg.hooks.SessionStart;put('.codex/hooks.json',JSON.stringify(cfg));assert(has(inspect(),'mechanism_hook_missing'));copy('.codex/hooks.json');
+ cfg=JSON.parse(fs.readFileSync(path.join(root,'.codex/hooks.json')));delete cfg.hooks.SessionStart;put('.codex/hooks.json',JSON.stringify(cfg));assert(has(inspect(),'mechanism_hook_missing'));copy('.codex/hooks.json');
  cfg=JSON.parse(fs.readFileSync(path.join(root,'.codex/hooks.json')));delete cfg.hooks.SessionStart[0].hooks[0].commandWindows;put('.codex/hooks.json',JSON.stringify(cfg));assert(has(inspect('codex','win32'),'invalid_handler_command'));assert.deepEqual(inspect('codex','linux').issues,[]);copy('.codex/hooks.json');
  cfg=JSON.parse(fs.readFileSync(path.join(root,'.codex/hooks.json')));cfg.hooks.SessionStart[0].hooks[0].command='node /elsewhere/.agents/hooks/compact-reminder.mjs';put('.codex/hooks.json',JSON.stringify(cfg));assert(inspect().unchecked.some(i=>i.code==='custom_hook_path'));copy('.codex/hooks.json');
  put('.claude/settings.local.json',JSON.stringify({disableAllHooks:true}));assert(has(inspect('claude'),'hooks_disabled'));

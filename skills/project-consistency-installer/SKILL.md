@@ -2,7 +2,7 @@
 name: project-consistency-installer
 description: Fetch Recensio (formerly Project Consistency Kit) from a trusted local source or its verified clean GitHub Release, then safely integrate or upgrade PROJECT.md, AGENTS.md, the CLAUDE.md adapter, catchup and wrapup repository Skills, linkage rules, and hooks without silently overwriting project content. Use when the user asks to install, introduce, bootstrap, migrate, or update the consistency mechanism in the current repository.
 metadata:
-  version: "2.0.2"
+  version: "2.1.0"
 ---
 
 <!-- 一致性机制 version: 2026-10-03 -->
@@ -208,7 +208,7 @@ Git 低于 2.38 时在计划与最终报告中注明:并行(`task.mjs` 与每轮
 - `.agents/skills/catchup/`、`.agents/skills/wrapup/`(完整目录,含 `SKILL.md`、`agents/openai.yaml`、`scripts/` 与 `references/`);
 - `.claude/commands/catchup.md`、`.claude/commands/wrapup.md`;
 - `一致性机制/运行规则.md`(机制文件,整体替换,项目不手改);机制设计说明与机制 README 只留在套件仓库,不装进项目;
-- `.agents/hooks/parallel-notice.mjs`(每轮提示:在任务分支上,主线变化与本分支相关时报出事实)、`.agents/hooks/compact-reminder.mjs`(压缩后提醒:上下文被压缩后提醒重读规则)与 `.agents/hooks/run-hook.ps1`(Windows Codex 通用薄适配器,按名字转发到这两个 Node hook);
+- `.agents/hooks/parallel-notice.mjs`(每轮提示:在任务分支上,主线变化与本分支相关时报出事实)、`.agents/hooks/compact-reminder.mjs`(压缩后提醒:上下文被压缩后提醒重读规则)、`.agents/hooks/context-hint.mjs`(用量提示:只在 Claude Code 接线,上下文用量过线时提示一次,建议在段落处收尾)与 `.agents/hooks/run-hook.ps1`(Windows Codex 通用薄适配器,按名字转发到每轮提示与压缩后提醒);
 - `.agents/hooks/selfcheck.mjs`(hook 自检:按项目实际接线在临时仓库里把每个 hook 跑一遍;hook 的失败留痕在 wrapup 的 `scripts/hook-trace.mjs`,随 wrapup 目录安装);
 - `一致性机制/LICENSE.project-consistency-kit`(从套件根 LICENSE 新建,已有不覆盖)。
 
@@ -218,7 +218,7 @@ Git 低于 2.38 时在计划与最终报告中注明:并行(`task.mjs` 与每轮
 
 决策全文在 git 提交正文,「最近决策」由 wrapup 的决策脚本按 git 历史生成,不另建决策档案;已有项目索引里 git 中没有全文的旧行,被挤出时逐字写入提交正文。
 
-宿主接线共两项,各指向一份跨平台 Node 脚本:`UserPromptSubmit` → 每轮提示 `parallel-notice.mjs`;`SessionStart` → 压缩后提醒 `compact-reminder.mjs`(它只在压缩后输出,新会话、恢复时静默)。`.claude/settings.json` 已存在时只向这两个事件分别追加对应 entry;已有同类 entry(命令含同名脚本)就跳过,不覆盖其他 hooks。
+宿主接线各指向一份跨平台 Node 脚本:`UserPromptSubmit` → 每轮提示 `parallel-notice.mjs`;`SessionStart` → 压缩后提醒 `compact-reminder.mjs`(它只在压缩后输出,新会话、恢复时静默);Claude Code 另在 `UserPromptSubmit` 接用量提示 `context-hint.mjs`,Codex 不接。`.claude/settings.json` 已存在时只向这两个事件分别追加对应 entry;已有同类 entry(命令含同名脚本)就跳过,不覆盖其他 hooks。
 
 Claude Code 的 entry 应使用 `command: "node"` + `args: ["${CLAUDE_PROJECT_DIR}/.agents/hooks/<脚本名>.mjs"]`,避免依赖宿主 shell与非 ASCII 命令路径。
 

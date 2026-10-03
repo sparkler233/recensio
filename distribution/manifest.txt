@@ -17,6 +17,7 @@
 .agents/skills/wrapup/scripts/hook-trace.mjs
 .agents/hooks/parallel-notice.mjs
 .agents/hooks/compact-reminder.mjs
+.agents/hooks/context-hint.mjs
 .agents/hooks/run-hook.ps1
 .agents/hooks/selfcheck.mjs
 .codex/hooks.json

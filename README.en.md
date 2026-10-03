@@ -66,7 +66,7 @@ The installer downloads the latest release and checks its checksums and source b
 | `一致性机制/运行规则.md` | Runtime rules, managed by the installer |
 | `一致性机制/文件联动目录.md` | Linkage rules ("if A changes, check B"); wrapup lists the rules your changes touch |
 | `.agents/skills/` | The catchup and wrapup skills and their scripts |
-| `.agents/hooks/` and host settings | Two hooks: a note at the start of a turn when the main branch changed in a way that affects your branch, and a reminder to reread the rules after the context is compacted |
+| `.agents/hooks/` and host settings | Two hooks: a note at the start of a turn when the main branch changed in a way that affects your branch, and a reminder to reread the rules after the context is compacted. Claude Code gets a third: once the context reaches 450,000 tokens, a one-time hint that this is a good time to wrap up (experimental) |
 
 The point of the last wrapup is kept in a local Git ref, so commits made by hand in between are still checked next time.
 

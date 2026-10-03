@@ -7,7 +7,9 @@ const REQUIRED = [
   'PROJECT.md', '一致性机制/运行规则.md', '.agents/skills/catchup/SKILL.md',
   ...['scope', 'synced-guard', 'synced-ref', 'checkpoints', 'linkage', 'hook-trace'].map(n => `.agents/skills/wrapup/scripts/${n}.mjs`),
 ];
-const EVENTS = { UserPromptSubmit: 'parallel-notice', SessionStart: 'compact-reminder' };
+// 机制的 hook 及其事件;optional 的只在接了线时检查目标,没接不报缺失。
+const HOOKS = { 'parallel-notice': { event: 'UserPromptSubmit' }, 'compact-reminder': { event: 'SessionStart' }, 'context-hint': { event: 'UserPromptSubmit', optional: true } };
+const EVENTS = new Set(Object.values(HOOKS).map(h => h.event));
 
 export function inspectStartup(root, host, platform = process.platform) {
   const issues = [], unchecked = [];
@@ -42,7 +44,7 @@ export function inspectStartup(root, host, platform = process.platform) {
     if (data.hooks === undefined) continue;
     if (!data.hooks || typeof data.hooks !== 'object' || Array.isArray(data.hooks)) { issue('invalid_hooks_shape', source); uncertain = true; continue; }
     for (const [event, groups] of Object.entries(data.hooks)) {
-      if (!EVENTS[event]) continue;
+      if (!EVENTS.has(event)) continue;
       if (!Array.isArray(groups)) { issue('invalid_event_shape', source, { event }); uncertain = true; continue; }
       for (const group of groups) {
         if (!Array.isArray(group?.hooks)) { issue('invalid_handler_group', source, { event }); uncertain = true; continue; }
@@ -65,10 +67,9 @@ export function inspectStartup(root, host, platform = process.platform) {
           });
           if (!localRefs) { unchecked.push({ code: 'custom_hook_path', source, event }); uncertain = true; continue; }
           for (const rel of new Set(refs)) read(rel);
-          const name = EVENTS[event];
-          const matches = refs.includes(`.agents/hooks/${name}.mjs`) ||
-            (refs.includes('.agents/hooks/run-hook.ps1') && new RegExp(`(?:^|[\\s"'])${name}(?:$|[\\s"'])`).test(active));
-          if (matches) { read(`.agents/hooks/${name}.mjs`); handlers.push(event); }
+          const name = Object.keys(HOOKS).find(n => HOOKS[n].event === event && (refs.includes(`.agents/hooks/${n}.mjs`) ||
+            (refs.includes('.agents/hooks/run-hook.ps1') && new RegExp(`(?:^|[\\s"'])${n}(?:$|[\\s"'])`).test(active))));
+          if (name) { read(`.agents/hooks/${name}.mjs`); handlers.push(name); }
           else issue('unexpected_hook_target', source, { event });
         }
       }
@@ -84,7 +85,7 @@ export function inspectStartup(root, host, platform = process.platform) {
   }
   if (!uncertain) {
     if (!hasConfig) issue('hook_config_missing', sources[0]);
-    else for (const event of Object.keys(EVENTS)) if (!handlers.includes(event)) issue('mechanism_hook_missing', sources[0], { event });
+    else for (const [name, h] of Object.entries(HOOKS)) if (!h.optional && !handlers.includes(name)) issue('mechanism_hook_missing', sources[0], { event: h.event });
   }
   // 不重复报告同一路径在多个接线项中出现的问题。
   return { host, issues: [...new Map(issues.map(x => [JSON.stringify(x), x])).values()], unchecked };

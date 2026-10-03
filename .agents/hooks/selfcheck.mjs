@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // 一致性机制 version: 2026-10-03
 // hook 自检:按本项目的实际接线(`.claude/settings.json`、`.codex/hooks.json` 或 `.codex/config.toml` 里机制的 hook 项),
-// 在临时仓库里把每个 hook 跑一遍,报告哪些有输出。临时仓库复制本项目的 `.agents/` 与接线文件,造出两个 hook 都该出声的场景:
-// 主线新增了改同一文件的提交(每轮提示)、上下文刚被压缩(压缩后提醒)。
+// 在临时仓库里把每个 hook 跑一遍,报告哪些有输出。临时仓库复制本项目的 `.agents/` 与接线文件,造出每个 hook 都该出声的场景:
+// 主线新增了改同一文件的提交(每轮提示)、上下文刚被压缩(压缩后提醒)、会话记录里的用量已过线(用量提示,只在 Claude Code 接线)。
 // 只跑当前平台的接线:Codex 在 Windows 上跑 commandWindows,其他平台跑 command;另一侧注明未测。
 // 只验证这套接线在干净场景里能出声,不解释真实项目里某次为什么没提示;宿主自己的 PATH(如找不到 node)也测不到。
 // 不改本项目的文件;全部通过时在 Git 目录的 hook 失败记录里追加 `selfcheck ok`,之前的失败 catchup 不再报告。
@@ -33,10 +33,16 @@ const asJson = args.includes("--json");
 const root = path.resolve(path.dirname(self), "..", "..");
 const windows = process.platform === "win32";
 
-// 每个事件该接哪个 hook、输出里该有什么
-const EVENTS = {
-  UserPromptSubmit: { hook: "parallel-notice", field: "additionalContext", ok: (o) => o.hookSpecificOutput?.hookEventName === "UserPromptSubmit" && Boolean(o.hookSpecificOutput.additionalContext) },
-  SessionStart: { hook: "compact-reminder", field: "additionalContext", ok: (o) => o.hookSpecificOutput?.hookEventName === "SessionStart" && Boolean(o.hookSpecificOutput.additionalContext) },
+// 机制的每个 hook 接在哪个事件、输出里该有什么;optional 的没接线不算失败
+const outputOf = (event) => (o) => o.hookSpecificOutput?.hookEventName === event && Boolean(o.hookSpecificOutput.additionalContext);
+const HOOKS = {
+  "parallel-notice": { event: "UserPromptSubmit", field: "additionalContext", ok: outputOf("UserPromptSubmit") },
+  "compact-reminder": { event: "SessionStart", field: "additionalContext", ok: outputOf("SessionStart") },
+  "context-hint": { event: "UserPromptSubmit", field: "additionalContext", ok: outputOf("UserPromptSubmit"), optional: true },
+};
+const hookOf = (h) => {
+  const all = [h.command, ...(Array.isArray(h.args) ? h.args : []), h.commandWindows].filter(Boolean).join(" ");
+  return Object.keys(HOOKS).find((n) => new RegExp(`[\\\\/]${n}\\.mjs|run-hook\\.ps1'?\\)?\\s+${n}(?:\\s|$)`).test(all)) || null;
 };
 const MECHANISM = /\.agents[\\/]+hooks[\\/]|一致性机制[\\/]+hooks[\\/]/;
 const readText = (rel) => { try { return fs.readFileSync(path.join(root, rel), "utf8"); } catch { return null; } };
@@ -138,6 +144,9 @@ function makeScratch() {
   g("commit", "-q", "--no-verify", "-am", "自检:主线改动");
   g("checkout", "-q", "selfcheck-task");
   write("shared.txt", "base\ntask\n"); // 未提交:每轮提示与主线有交集
+  // 用量已过默认线的会话记录(Claude Code 格式),放在 Git 目录里,不进工作区
+  fs.writeFileSync(path.join(dir, ".git", "pck-selfcheck-transcript.jsonl"),
+    JSON.stringify({ type: "assistant", message: { usage: { input_tokens: 1, cache_read_input_tokens: 600000, output_tokens: 1 } } }) + "\n");
   return dir;
 }
 
@@ -150,8 +159,8 @@ function logLines(dir) {
 }
 
 // 返回 { status: ok | fail | untested, detail }
-function runHandler(scratch, host, h) {
-  const spec = EVENTS[h.event];
+function runHandler(scratch, host, h, name) {
+  const spec = HOOKS[name];
   const env = { ...process.env };
   delete env.CLAUDE_PROJECT_DIR;
   let cmd, argv, shellNote = "";
@@ -169,9 +178,10 @@ function runHandler(scratch, host, h) {
     if (!h.command) return { status: "fail", detail: "缺 command" };
     cmd = "sh"; argv = ["-c", h.command]; shellNote = "command";
   }
-  try { fs.rmSync(path.join(scratch, ".git", "pck-notice.json"), { force: true }); } catch {}
+  for (const f of ["pck-notice.json", "pck-context-hint.json"]) { try { fs.rmSync(path.join(scratch, ".git", f), { force: true }); } catch {} }
   const before = logLines(scratch).length;
-  const input = { session_id: `${run.id}-${(run.n += 1)}`, hook_event_name: h.event, cwd: scratch, prompt: "selfcheck", source: "compact" };
+  const input = { session_id: `${run.id}-${(run.n += 1)}`, hook_event_name: h.event, cwd: scratch, prompt: "selfcheck", source: "compact",
+    transcript_path: path.join(scratch, ".git", "pck-selfcheck-transcript.jsonl") };
   const r = spawnSync(cmd, argv, { cwd: scratch, env, input: JSON.stringify(input), encoding: "utf8", windowsHide: true,
     timeout: (Number(h.timeout) > 0 ? Number(h.timeout) : 60) * 1000 });
   const traced = logLines(scratch).slice(before).map((l) => l.split("\t").slice(3).join(" "));
@@ -190,23 +200,24 @@ function runHandler(scratch, host, h) {
 function check() {
   const wirings = [fromJson(".claude/settings.json", "Claude Code"), fromJson(".codex/hooks.json", "Codex"), fromToml(".codex/config.toml")].filter(Boolean);
   const results = [];
-  const add = (host, source, event, status, detail) => results.push({ host, source, event, hook: EVENTS[event]?.hook || null, status, detail });
+  const add = (host, source, event, status, detail, hook = null) => results.push({ host, source, event, hook, status, detail });
   let scratch = null;
   try {
     for (const w of wirings) {
       if (w.error) { add(w.host, w.source, null, "fail", w.error); continue; }
       if (!w.handlers.length) continue;
-      for (const event of Object.keys(EVENTS)) {
-        if (!w.handlers.some((h) => h.event === event)) add(w.host, w.source, event, "fail", "未接线(安装器会接上这一项)");
+      for (const [name, spec] of Object.entries(HOOKS)) {
+        if (!spec.optional && !w.handlers.some((h) => hookOf(h) === name)) add(w.host, w.source, spec.event, "fail", "未接线(安装器会接上这一项)", name);
       }
       for (const h of w.handlers) {
-        if (!EVENTS[h.event]) { add(w.host, w.source, h.event, "untested", "自检不认识这个事件"); continue; }
+        const name = hookOf(h);
+        if (!name || HOOKS[name].event !== h.event) { add(w.host, w.source, h.event, "untested", "自检不认识这一项接线", name); continue; }
         scratch ||= makeScratch();
-        const r = runHandler(scratch, w.host, h);
-        add(w.host, w.source, h.event, r.status, r.detail);
+        const r = runHandler(scratch, w.host, h, name);
+        add(w.host, w.source, h.event, r.status, r.detail, name);
         if (w.host === "Codex") {
           const other = windows ? (h.command ? "command" : null) : (h.commandWindows ? "commandWindows" : null);
-          if (other) add(w.host, w.source, h.event, "untested", `${other} 只在${windows ? "非 Windows 平台" : " Windows 上"}运行,本平台未测`);
+          if (other) add(w.host, w.source, h.event, "untested", `${other} 只在${windows ? "非 Windows 平台" : " Windows 上"}运行,本平台未测`, name);
         }
       }
     }

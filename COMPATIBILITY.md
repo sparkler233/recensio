@@ -15,7 +15,7 @@ Within 2.x there are three tiers. **Stable** parts stay compatible: any change m
 | How you start things | catchup and wrapup (Claude Code `/catchup` `/wrapup`, Codex `$catchup` `$wrapup`); saying 「收尾」 means wrapup; the installer entry `/引入一致性机制` and the installer skill |
 | Key behaviour | catchup is read-only; on the main branch wrapup commits locally after you confirm and never pushes; the last-wrapup pointer only moves on the main branch after checks pass; with no reliable baseline, nothing is guessed |
 | Local Git state | The last-wrapup pointer `refs/pck/synced`; the main-branch setting `projectConsistency.canonicalBranch` |
-| Hook wiring | Two hooks: the per-turn note (UserPromptSubmit) and the post-compaction reminder (SessionStart). Claude Code uses `.claude/settings.json`, Codex uses `.codex/hooks.json`, Windows goes through `run-hook.ps1`. Upgrades keep your other hooks |
+| Hook wiring | Two hooks: the per-turn note (UserPromptSubmit) and the post-compaction reminder (SessionStart). Claude Code uses `.claude/settings.json`, Codex uses `.codex/hooks.json`, Windows goes through `run-hook.ps1`. Upgrades keep your other hooks. The context-usage hint that Claude Code also gets is experimental |
 | Commands for users | The fetch script `fetch-kit.sh` / `.ps1` with `--release TAG\|latest`, `--cache-dir`, `--offline`, `--verify-dir`; the hook self-check `node .agents/hooks/selfcheck.mjs` |
 | Version identity | `VERSION` holds the SemVer version, kept separate from the revision date; the release asset names and checks the fetch script relies on do not change silently |
 
@@ -28,7 +28,7 @@ The workflow and interfaces of experimental features may change incompatibly wit
 | Area | Status |
 | --- | --- |
 | Parallel work: starting, syncing, merging and closing tasks, task checkpoints and notes about related changes | Available as experimental. Broader awareness of in-progress changes on other branches is still being explored |
-| Save reminders based on context usage | Internal trial only, not shipped |
+| Save reminders based on context usage | Available as experimental, wired for Claude Code only (`context-hint.mjs`, thresholds set by `projectConsistency.contextHintTokens`). It reads the host's session record, which has no published format; if the host changes it, the hint goes silent |
 | Communication and automatic coordination between sessions | Research direction with experimental material, not a feature |
 | The agent finishing a save by hand when the scripts cannot recover | Not implemented; a possible future experiment. Taking over Git operations by hand is not allowed today |
 
