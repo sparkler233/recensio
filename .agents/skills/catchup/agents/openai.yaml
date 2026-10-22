@@ -1,4 +1,4 @@
-# 一致性机制 version: 2026-10-03
+# 一致性机制 version: 2026-10-22
 interface:
   display_name: "Catch Up"
   short_description: "Understand the project and current working state"

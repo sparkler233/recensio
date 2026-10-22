@@ -1,4 +1,4 @@
-# 一致性机制 version: 2026-10-03
+# 一致性机制 version: 2026-10-22
 interface:
   display_name: "Project Consistency Installer"
   short_description: "Fetch and install the consistency kit safely"

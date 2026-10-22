@@ -1,5 +1,5 @@
-# 一致性机制 version: 2026-10-03
+# 一致性机制 version: 2026-10-22
 interface:
   display_name: "Wrap Up"
   short_description: "Review linkage and close the current work cycle"
-  default_prompt: "Use $wrapup to reconcile linked files and prepare a confirmed local checkpoint."
+  default_prompt: "Use $wrapup to reconcile linked files and commit a local checkpoint."

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 一致性机制 version: 2026-10-03
+// 一致性机制 version: 2026-10-22
 // 用量提示 hook 的回归测试:Claude Code 记录格式、默认线、过线只提示一次、压缩后重新计、线可配置、子代理不算、认不出就静默。
 // 运行:node scripts/test-context-hint.mjs
 
@@ -77,7 +77,7 @@ try {
 
   // 任务分支上多一句
   git(repo, "switch", "-q", "-c", "task/x");
-  assert.match(text(ask("c3")), /在任务分支上,收尾就是做一次检查点,不等确认。$/);
+  assert.match(text(ask("c3")), /在任务分支上,收尾就是做一次检查点。$/);
   git(repo, "switch", "-q", "main");
 
   // 认不出、读不到、不在仓库里:都静默

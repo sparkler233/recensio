@@ -1,5 +1,5 @@
 # Recensio clean distribution whitelist.
-# 一致性机制 version: 2026-10-03
+# 一致性机制 version: 2026-10-22
 # One tracked file per line. Directories and glob patterns are intentionally forbidden.
 .agents/skills/catchup/SKILL.md
 .agents/skills/catchup/agents/openai.yaml

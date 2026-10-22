@@ -13,7 +13,7 @@
 | 决策历史 | 提交正文的 `决策 N · 日期 · 标题` 行与 `Decision:`、`Decision-Archive:`、`Supersedes:`、`Adjusts: 旧 by 新`;已写入的历史继续可检索 |
 | 联动目录 | 规则为小标题加「触发」「动作」;触发里反引号路径(含目录与 `*`)由脚本判断,其余交模型 |
 | 用户入口 | catchup / wrapup(Claude Code `/catchup` `/wrapup`,Codex `$catchup` `$wrapup`),说「收尾」即 wrapup;安装入口 `/引入一致性机制` 与安装器 Skill |
-| 关键行为 | catchup 只读;wrapup 在主线上确认后本地提交、不推送;`synced` 只在主线上、检查通过后推进;没有可靠基线时不猜 |
+| 关键行为 | catchup 只读;wrapup 只在本地提交、不推送(2.1.0 起主线上也不先等确认,见 CHANGELOG);`synced` 只在主线上、检查通过后推进;没有可靠基线时不猜 |
 | Git 本地状态 | 收尾指针 `refs/pck/synced`;主线配置 `projectConsistency.canonicalBranch` |
 | hook 接线 | 每轮提示(UserPromptSubmit)与压缩后提醒(SessionStart)两项;Claude Code 接 `.claude/settings.json`,Codex 接 `.codex/hooks.json`,Windows 经 `run-hook.ps1`;升级保留用户其他 hook。Claude Code 另接的用量提示属于实验性范围 |
 | 面向用户的命令 | 获取脚本 `fetch-kit.sh` / `.ps1` 的 `--release TAG\|latest`、`--cache-dir`、`--offline`、`--verify-dir`;hook 自检 `node .agents/hooks/selfcheck.mjs` |

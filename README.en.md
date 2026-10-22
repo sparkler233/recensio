@@ -30,7 +30,7 @@ catchup  ->  work  ->  wrapup
 
 - **catchup**, at the start of a session: the agent reads `PROJECT.md`, the runtime rules and a summary of recent Git activity, then tells you briefly where things stand. It changes nothing.
 - **While you work**: when you settle a decision, the agent writes it into `PROJECT.md` straight away instead of waiting for the end.
-- **wrapup**, when you want to save: the agent checks which related documents need updating, shows you the plan and the full commit message, and commits once you confirm. Decisions move from `PROJECT.md` into the commit message. Nothing is pushed.
+- **wrapup**, when you want to save: the agent checks which related documents need updating, updates them, commits locally and reports with the full commit message. It asks you first only when something needs your call: deleting content, changes from outside the session, or decision text written during wrapup. Decisions move from `PROJECT.md` into the commit message. Nothing is pushed.
 
 | | Start a session | Save |
 | --- | --- | --- |

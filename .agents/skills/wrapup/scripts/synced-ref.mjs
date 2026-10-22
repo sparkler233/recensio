@@ -1,4 +1,4 @@
-// 一致性机制 version: 2026-10-03
+// 一致性机制 version: 2026-10-22
 // 项目收尾指针 refs/pck/synced:读取与原子更新。
 import { spawnSync } from 'node:child_process';
 export const SYNCED = 'refs/pck/synced';
