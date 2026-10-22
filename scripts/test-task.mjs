@@ -17,6 +17,7 @@ const kitRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const S = (name) => path.join(kitRoot, ".agents", "skills", "wrapup", "scripts", name);
 const HOOK = path.join(kitRoot, ".agents", "hooks", "parallel-notice.mjs");
 const temps = [];
+delete process.env.CLAUDE_PROJECT_DIR; // hook 按 cwd 找仓库;在 Claude Code 里跑测试时别用到真实项目目录
 
 function run(command, args, cwd, expected = 0, input) {
   const r = spawnSync(command, args, { cwd, encoding: "utf8", shell: false, windowsHide: true, input });
@@ -30,6 +31,8 @@ const hookRaw = (cwd) => { const out = run(process.execPath, [HOOK], cwd, 0, JSO
 const hook = (cwd) => { const o = hookRaw(cwd); return o ? o.hookSpecificOutput.additionalContext : null; };
 const COMPACT = path.join(kitRoot, ".agents", "hooks", "compact-reminder.mjs");
 const compact = (cwd, source) => { const out = run(process.execPath, [COMPACT], cwd, 0, JSON.stringify({ cwd, source })); return out ? JSON.parse(out).hookSpecificOutput.additionalContext : null; };
+// Claude Code 给了项目目录时按它找仓库,cwd 只是会话的 shell 停在哪里
+const inProject = (projectDir, fn) => { process.env.CLAUDE_PROJECT_DIR = projectDir; try { return fn(); } finally { delete process.env.CLAUDE_PROJECT_DIR; } };
 const write = (dir, rel, text) => { fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); fs.writeFileSync(path.join(dir, rel), text); };
 const read = (dir, rel) => fs.readFileSync(path.join(dir, rel), "utf8");
 const draft = (k, src) => `${k}\n说明一\n说明二\n说明三\n${src}\n`;
@@ -170,6 +173,8 @@ try {
   assert.ok(garbled && JSON.parse(garbled).hookSpecificOutput.additionalContext, "BOM 按错的编码解成三个字符时照常提醒");
   assert.match(compact(repo, "compact"), /^\[一致性机制\] 上下文刚被压缩:继续工作前先重读 `PROJECT\.md` 与 `一致性机制\/运行规则\.md`;用户说「收尾」就运行 wrapup。$/, "主线上只提醒重读");
   assert.match(compact(b, "compact"), /任务分支 `task\/b` 上并行工作.*task\.mjs land.*task\.mjs sync`,不手抄/, "分支上附三条与做法");
+  assert.doesNotMatch(inProject(repo, () => compact(b, "compact")), /任务分支/, "主线会话的 shell 停在任务 worktree 里:按项目目录算,不附分支的做法");
+  assert.match(inProject(b, () => compact(repo, "compact")), /任务分支 `task\/b`/, "项目目录是任务 worktree");
   // C 没改相关文件:主线改了第三章与 PROJECT 生成的两段,与 C 不相关 → 不提示
   assert.equal(hook(cPath), null, "不相关的主线变化不提示");
 
@@ -356,6 +361,28 @@ try {
   fs.rmSync(path.join(v, "v.md"));
   for (const br of ["task/u", "task/v", "task/w", "task/x", "task/y"]) assert.equal(task(repo, ["close", br]).abandoned, false, br);
   assert.equal(fs.existsSync(u), false);
+
+  // 宿主归档会话后 worktree 脱离了分支(detached):HEAD 正好是分支末端的唯一一个,一并删除;分不清是哪个时不删
+  const z = task(repo, ["start", "task/z"]).worktree;
+  write(z, "z.md", "z\n");
+  git(z, "add", "z.md");
+  landAll(z, "并入 Z");
+  git(z, "switch", "-q", "--detach");
+  const cz = task(repo, ["close", "task/z"]);
+  assert.equal(cz.worktree_removed, z);
+  assert.equal(cz.worktree_was_detached, true);
+  assert.equal(fs.existsSync(z), false);
+  const z2 = task(repo, ["start", "task/z2"]).worktree;
+  write(z2, "z2.md", "z2\n");
+  git(z2, "add", "z2.md");
+  landAll(z2, "并入 Z2");
+  git(z2, "switch", "-q", "--detach");
+  const other = path.join(path.dirname(z2), "z2-另一个");
+  git(repo, "worktree", "add", "-q", "--detach", other, "task/z2");
+  const cz2 = task(repo, ["close", "task/z2"]);
+  assert.equal(cz2.worktree_removed, null, "两个都停在分支末端,分不清就不删");
+  assert.deepEqual(cz2.detached_worktrees_left.sort(), [z2, other].sort());
+  assert.equal(fs.existsSync(z2) && fs.existsSync(other), true);
 
   console.log("并行生命周期测试通过");
 } finally {

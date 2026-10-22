@@ -15,8 +15,8 @@ const decisions = path.join(scripts, "decisions.mjs");
 const scope = path.join(scripts, "scope.mjs");
 const fixtures = [];
 
-function run(command, args, { cwd, expected = 0 } = {}) {
-  const result = spawnSync(command, args, { cwd, encoding: "utf8", shell: false, windowsHide: true });
+function run(command, args, { cwd, expected = 0, env } = {}) {
+  const result = spawnSync(command, args, { cwd, env, encoding: "utf8", shell: false, windowsHide: true });
   assert.equal(result.status, expected, `${command} ${args.join(" ")} exited ${result.status}: ${result.stderr || result.stdout}`);
   return result;
 }
@@ -83,16 +83,26 @@ try {
   assert.match(fs.readFileSync(path.join(repo, "PROJECT.md"), "utf8"), /### 待提交\n\n\(暂无\)\n\n### 最近决策\n\n- 2026-09-02:旧决策2\(决策 2\)/);
 
   // 2. 推翻与部分调整:mentions_undecided 提示,选项生效;被推翻的行已有全文,不再存档
-  setPending(repo, [entry(12, "容量改回 60,推翻决策 11"), entry(13, "报名页小改,部分调整决策 3")]);
+  setPending(repo, [entry(12, "容量改回 60,推翻决策 11", ["  - 取代:决策 11。"]), entry(13, "报名页小改,部分调整决策 3", ["  - 取代:决策 3 中的报名页写法。"])]);
+  fs.writeFileSync(path.join(repo, "报名说明.md"), "按决策 3 的写法做报名页。\n");
   plan = json(repo, decisions, ["plan"]);
-  assert.deepEqual(plan.mentions_undecided.map((m) => `${m.new}:${m.old}`).sort(), ["12:11", "13:3"]);
+  assert.deepEqual(plan.mentions_undecided.map((m) => `${m.new}:${m.old}:${m.suggest}`).sort(), ["12:11:supersede", "13:3:partial"], "按「取代」行的措辞预判");
+  assert.ok(plan.next.some((n) => /决策 3\(「取代」行写了决策 3,看起来是部分调整\)/.test(n)), JSON.stringify(plan.next));
+  assert.equal(plan.old_mentions, undefined, "没给 --supersede / --partial 时不列");
   plan = json(repo, decisions, ["plan", "--supersede", "12:11", "--partial", "13:3"]);
   assert.deepEqual(plan.mentions_undecided, []);
+  assert.ok(plan.old_mentions.find((m) => m.old === 3).files.includes("报名说明.md"), "列出仍提到旧决策的文件");
+  fs.rmSync(path.join(repo, "报名说明.md"));
+  // plan 带标题时给出与 apply 写入的相同的完整提交说明
+  const planned = json(repo, decisions, ["plan", "--supersede", "12:11", "--partial", "13:3", "--title", "推翻与部分调整", "--intro", "说明段", "--trailer", "K: V"]).message;
+  assert.match(planned, /^推翻与部分调整〔决策 12\/13〕\n\n说明段\n\n决策 12 · /);
+
   const dropped = plan.removed.find((r) => r.number === 11);
   assert.equal(dropped.full_text_in_git, true);
   assert.match(plan.body, /Supersedes: 11/);
   assert.doesNotMatch(plan.body, /Decision-Archive:.*11/);
-  json(repo, decisions, ["apply", "--supersede", "12:11", "--partial", "13:3", "--title", "推翻与部分调整"]);
+  json(repo, decisions, ["apply", "--supersede", "12:11", "--partial", "13:3", "--title", "推翻与部分调整", "--intro", "说明段", "--trailer", "K: V"]);
+  assert.equal(fs.readFileSync(path.join(repo, ".git", "pck-commit-message.txt"), "utf8"), planned, "plan 给的提交说明与 apply 写入的相同");
   assert.match(fs.readFileSync(path.join(repo, "PROJECT.md"), "utf8"), /旧决策3\(决策 3\)\(部分被决策 13 调整\)/);
   check = commitApplied(repo);
   assert.equal(check.ok, true, JSON.stringify(check));
@@ -415,6 +425,46 @@ try {
   git(tt, "add", "a.md");
   json(tt, decisions, ["apply", "--commit", "--title", "只是改文件"]);
   assert.equal(git(tt, "log", "-1", "--format=%s"), "只是改文件", "no decision migrated, the title is kept as written");
+
+  // 13. 范围脚本的人读摘要、默认模式也给「待提交」、三类条目都有 status;整理线索:表格行、代码块、分隔线不算重复行,
+  // `_manifest.md` 不算没被引用,PROJECT「总体状态」自上次变小以来涨得多、本次只增未删时给 growth
+  const gr = createRepo([]);
+  const statusRows = (from, n) => Array.from({ length: n }, (_, i) => `- 状态 ${from + i}:${"进展记录".repeat(25)}`).join("\n");
+  const withStatus = (rows) => project([], []).replace("## 关键决策", `## 二、总体状态\n\n${rows}\n\n## 关键决策`);
+  const commitAll = (dir, msg, date) => { git(dir, "add", "-A"); run("git", ["commit", "-qm", msg], { cwd: dir, env: { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } }); };
+  fs.writeFileSync(path.join(gr, "PROJECT.md"), withStatus(statusRows(0, 40)));
+  commitAll(gr, "状态写长了", "2026-10-01T10:00:00");
+  fs.writeFileSync(path.join(gr, "PROJECT.md"), withStatus(statusRows(0, 8)));
+  commitAll(gr, "整理状态", "2026-10-05T10:00:00");
+  fs.writeFileSync(path.join(gr, "PROJECT.md"), withStatus(statusRows(0, 30)));
+  commitAll(gr, "又加了状态", "2026-10-06T10:00:00");
+  git(gr, "update-ref", "refs/pck/synced", "HEAD");
+  fs.writeFileSync(path.join(gr, "PROJECT.md"), withStatus(statusRows(0, 50)));
+  setPending(gr, [entry(7, "新的决策")]);
+  const table = ["| 列一 | 列二 |", "|------|------|", ...Array.from({ length: 6 }, () => "| 相同的单元格内容 | 相同的单元格内容 |")];
+  const fenced = ["```", ...Array.from({ length: 6 }, () => "    重复的代码行内容很长"), "```"];
+  const prose = Array.from({ length: 5 }, () => "这一句正文重复了五次之多。");
+  fs.writeFileSync(path.join(gr, "说明.md"), [...table, "", ...fenced, "", ...Array.from({ length: 6 }, () => "---"), "", ...prose, ""].join("\n"));
+  fs.mkdirSync(path.join(gr, "素材"));
+  fs.writeFileSync(path.join(gr, "素材", "_manifest.md"), "# 素材清单\n");
+  const grOut = json(gr, scope);
+  assert.ok(Array.isArray(grOut.summary) && /^分支 main\(主线\)/.test(grOut.summary[0]), JSON.stringify(grOut.summary));
+  assert.ok(grOut.summary.some((l) => /「待提交」1 条:决策 7/.test(l)), JSON.stringify(grOut.summary));
+  assert.deepEqual(grOut.pending_decisions, ["2026-09-25 · 决策 7:新的决策"], "默认模式也给「待提交」");
+  assert.ok(grOut.worktree.untracked.every((u) => u.status === "?"), "未跟踪条目也有 status");
+  assert.deepEqual(grOut.hints.repeated_lines.map((r) => r.line), ["这一句正文重复了五次之多。"], "表格行、代码块、分隔线不算重复行");
+  assert.ok(!(grOut.hints.unreferenced_docs || []).includes("素材/_manifest.md"), "_manifest.md 不算没被引用");
+  const g = grOut.hints.growth.find((x) => x.file === "PROJECT.md");
+  assert.equal(g.section, "总体状态");
+  assert.equal(g.last_trim, "2026-10-05");
+  assert.equal(g.changes_since_trim, 1);
+  assert.ok(g.chars > g.chars_after_last_trim + 3000, JSON.stringify(g));
+  assert.equal(g.only_added_this_time, true);
+  // 本次删了一行:不再是只增未删;本次在变小:不给
+  fs.writeFileSync(path.join(gr, "PROJECT.md"), withStatus(statusRows(1, 49)));
+  assert.equal(json(gr, scope).hints.growth.find((x) => x.file === "PROJECT.md").only_added_this_time, false);
+  fs.writeFileSync(path.join(gr, "PROJECT.md"), withStatus(statusRows(0, 20)));
+  assert.equal((json(gr, scope).hints.growth || []).length, 0, "本次在变小时不给");
 
   console.log("wrapup scripts tests passed");
 } finally {

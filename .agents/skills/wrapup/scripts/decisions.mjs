@@ -5,7 +5,8 @@
 // 跳过被 `Supersedes:` 推翻的,取最近 N 条;`Adjusts: 旧 by 新` 生成「(部分被决策 新 调整)」。
 // 现有索引里 git 中没有全文的旧行原样保留,排在其后补足条数;被挤出或推翻时逐字写入提交正文(`Decision-Archive`)。
 // 用法(--help 只打印本段说明,不做任何改动;不认识的命令或参数报错且不执行):
-//   node decisions.mjs plan  [选项]   预览:要迁出的决策、提交正文、「最近决策」变化(不写文件)
+//   node decisions.mjs plan  [选项]   预览:要迁出的决策、提交正文、「最近决策」变化(不写文件);选项与 apply 相同,
+//                                     带了 --title 时另给将要写入的完整提交说明(message)
 //   node decisions.mjs apply [选项]   执行:迁出决策、改写 PROJECT.md,把完整提交说明(UTF-8)写到 Git 目录下的 pck-commit-message.txt;
 //                                     没有要迁出的决策时不改 PROJECT,只写提交说明文件;
 //                                     加 --commit 时由脚本暂存它改动的 PROJECT.md、用该文件提交并核对(其余文件由调用方先暂存);
@@ -23,6 +24,8 @@
 // 撞号检查:「待提交」内重号、与「最近决策」或 git 中已迁出的编号重复,列入 collisions 与 problems。
 // 两个小节里认不出的内容(如编号列表、段落)列入 problems 且 apply 不执行,脚本不会删掉它;HEAD 不在分支上时同样不执行。
 // 要模型判断或处理的事(新决策提到的旧决策、撞号、认不出的内容)列在输出的 next 中,处理后带上选项重跑,直到没有 next。
+// 新决策的「取代」行写了某条旧决策时,next 里按措辞给出建议(「决策 N 中/的…」像部分调整,否则像推翻),仍由模型判断。
+// 给了 --supersede / --partial 时,old_mentions 列出仍提到旧决策的文件,供逐个看是否还按旧做法写着;不进 next。
 // 选项(由模型判断后传入):
 //   --supersede NEW:OLD   决策 NEW 推翻 OLD:正文加 `Supersedes: OLD`,OLD 不再出现在「最近决策」
 //   --partial NEW:OLD     决策 NEW 部分调整 OLD:正文加 `Adjusts: OLD by NEW`,OLD 的索引行末尾显示“(部分被决策 NEW 调整)”
@@ -181,11 +184,18 @@ function freeNumber(p) {
 // 要模型处理的事,出现时才给;处理后带上选项重跑,直到没有 next
 function nextSteps(p, problems, clash, undecided = []) {
   const free = clash.length ? freeNumber(p) : 0;
+  const hint = (m) => (m.suggest ? `(「取代」行写了决策 ${m.old},${m.suggest === "partial" ? "看起来是部分调整" : "看起来是推翻"})` : "");
   return [
     ...problems.map((x) => `先处理:${x}`),
     ...clash.map((c, i) => `决策 ${c.number} 撞号(${c.reasons.join(";")}):把「待提交」里后写的那条改成决策 ${free + i}(下一个空号),再逐个文件判断其中的「决策 ${c.number}」指哪一条、改对:${c.files.join("、") || "没有别的文件提到"}`),
-    ...undecided.map((m) => `决策 ${m.new} 提到了「最近决策」中的决策 ${m.old}:推翻它加 --supersede ${m.new}:${m.old};部分调整加 --partial ${m.new}:${m.old};只是提到、两条都有效加 --mention ${m.new}:${m.old}`),
+    ...undecided.map((m) => `决策 ${m.new} 提到了「最近决策」中的决策 ${m.old}${hint(m)}:推翻它加 --supersede ${m.new}:${m.old};部分调整加 --partial ${m.new}:${m.old};只是提到、两条都有效加 --mention ${m.new}:${m.old}`),
   ];
+}
+// 「取代」行里写了旧决策时按措辞预判:「决策 N 中 / 的 / 里…」像部分调整,其余像推翻
+function suggestFor(d, old) {
+  const row = d.body.find((l) => /^\s*取代\s*[:：]/.test(l) && new RegExp(`决策\\s*${old}(?!\\d)`).test(l));
+  if (!row) return null;
+  return new RegExp(`决策\\s*${old}\\s*(中|的|里|之中)`).test(row) ? "partial" : "supersede";
 }
 
 function mentionFiles(n) {
@@ -297,7 +307,10 @@ function compute(p, regen = false) {
   const added = recent.filter((l) => !p.recentLines.includes(l));
 
   const recentBefore = new Set(p.recentLines.map(indexNumber));
-  const mentions = p.pending.flatMap((d) => d.mentions.filter((m) => recentBefore.has(m)).map((m) => ({ new: d.number, old: m, line: p.recentLines.find((l) => indexNumber(l) === m) })));
+  const mentions = p.pending.flatMap((d) => d.mentions.filter((m) => recentBefore.has(m)).map((m) => {
+    const suggest = suggestFor(d, m);
+    return { new: d.number, old: m, line: p.recentLines.find((l) => indexNumber(l) === m), ...(suggest ? { suggest } : {}) };
+  }));
   const handled = new Set([...opt.supersede, ...opt.partial, ...opt.mention].map((x) => `${x.new}:${x.old}`));
   const undecided = mentions.filter((m) => !handled.has(`${m.new}:${m.old}`));
 
@@ -314,6 +327,9 @@ function compute(p, regen = false) {
   const body = [...blocks, trailers.join("\n")].filter(Boolean).join("\n\n") + "\n";
   const numbers = p.pending.map((d) => d.number);
   const next = nextSteps(p, problems.filter((x) => !/撞号:/.test(x)), clash, undecided);
+  // 被推翻或调整的旧决策仍被哪些文件提到(含本次迁出的决策所在的 PROJECT.md)
+  const oldMentions = [...opt.supersede.map((x) => ({ ...x, kind: "supersede" })), ...opt.partial.map((x) => ({ ...x, kind: "partial" }))]
+    .map((x) => ({ old: x.old, by: x.new, kind: x.kind, files: mentionFiles(x.old).slice(0, 20) }));
   return {
     ...(landMode ? { land_mode: landMode } : {}),
     pending: p.pending.map(({ number, date, title }) => ({ number, date, title })),
@@ -324,6 +340,7 @@ function compute(p, regen = false) {
     added,
     removed,
     mentions_undecided: undecided,
+    ...(oldMentions.length ? { old_mentions: oldMentions, old_mentions_note: "这些文件仍提到被推翻或调整的旧决策:逐个看是否还按旧做法写着,过时的改掉;历史记录与设计演进照旧保留" } : {}),
     collisions: clash,
     problems,
     ...(next.length ? { next } : {}),
@@ -407,6 +424,11 @@ if (cmd === "plan" || cmd === "apply") {
     if (out.committed === false) process.exit(1);
   } else {
     const { recent, ...shown } = r;
+    // 带了标题时给出将要写入的完整提交说明,与 apply 写的相同
+    if (opt.title.trim()) {
+      const head = mode && !opt.land ? opt.title : withTag(opt.title, r.title_tag);
+      shown.message = [head, block.lines.join("\n"), opt.intro, r.body].filter(Boolean).join("\n\n");
+    }
     emit(shown);
   }
 } else if (cmd === "check") {

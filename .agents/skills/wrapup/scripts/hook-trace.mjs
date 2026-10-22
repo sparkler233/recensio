@@ -16,6 +16,10 @@ const KEEP = 100, REASON_MAX = 200;
 const startDir = () => process.env.CLAUDE_PROJECT_DIR || process.cwd();
 const host = () => (process.env.CLAUDE_PROJECT_DIR ? "claude" : "codex");
 
+// hook 从哪个目录找仓库:Claude Code 给了项目目录(CLAUDE_PROJECT_DIR)就用它——会话的 shell 可能停在别的 worktree 里,
+// 宿主传来的 cwd 会指向那条分支;没有时(Codex)用宿主传来的 cwd
+export const hookStartDir = (input) => process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd();
+
 // Git 公共目录下的日志路径;不在 Git 仓库里时为 null
 export function failureLogPath(cwd = startDir()) {
   const r = spawnSync("git", ["rev-parse", "--git-common-dir"], { cwd, encoding: "utf8", windowsHide: true });

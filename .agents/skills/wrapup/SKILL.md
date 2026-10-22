@@ -45,7 +45,7 @@ canonical 未配置时，先请用户确认，再写 `projectConsistency.canonic
 node .agents/skills/wrapup/scripts/decisions.mjs plan
 ```
 
-脚本按位置读取「待提交」，给出要迁出的决策、提交正文(`body`)与「最近决策」的变化(迁出后条数 `recent_count_after`、删除的行)。输出有 `next` 时按它处理，带上选项重跑 `plan`，直到没有 `next`。
+脚本按位置读取「待提交」，给出要迁出的决策、提交正文(`body`)与「最近决策」的变化(迁出后条数 `recent_count_after`、删除的行)；带上 `--title` 等与 `apply` 相同的选项时，另给将要写入的完整提交说明(`message`)。输出有 `next` 时按它处理，带上选项重跑 `plan`，直到没有 `next`。有 `old_mentions` 时，逐个看这些文件是否还按被推翻或调整的旧决策写着，过时的列入计划。
 
 在非 canonical 分支上(不并进主线时)不迁出决策，也不必运行 `plan`：决策留在「待提交」随提交带走，这次提交就是任务检查点。之后可能由别的会话接手、或任务还没做完时，`apply` 加 `--goal`(整个任务，不是本次会话的范围)、`--progress`(做到哪里)、`--remaining`(这个任务还有什么没做，做完写「无」；不写提交、合并这类收尾动作)；没给的行沿用上一个检查点。一次提交就做完的小改动可以不加。
 
@@ -79,15 +79,15 @@ node .agents/skills/wrapup/scripts/decisions.mjs apply --commit --title "<标题
 - 在 canonical 分支上(分支上的提交只是检查点；并进主线时由 `task.mjs land --finish` 推进 synced)；
 - 基线可靠，检查范围没有遗漏；
 - “必要但未完成”为空，必要维护都在将标记的提交里；
-- 用户授权成立；
-- 工作区干净，重新 inspect 允许推进(首次创建 synced 也一样)。
+- 用户授权成立。
+
+满足后直接运行 `advance`，工作区是否干净等 Git 条件由它自己检查，不满足时拦下、不做改动：
 
 ```bash
-node .agents/skills/wrapup/scripts/synced-guard.mjs inspect
 node .agents/skills/wrapup/scripts/synced-guard.mjs advance
 ```
 
-`can_advance` 只证明 Git 条件，不证明内容维护完成。未经用户要求不合并分支，不 push。
+首次创建 synced 时它不要求工作区干净，未提交的改动留在基线之后，下次收尾仍在范围内。推进成功只证明 Git 条件，不证明内容维护完成。未经用户要求不合并分支，不 push。
 
 ## 5. 报告
 

@@ -13,7 +13,7 @@ import path from "node:path";
 import process from "node:process";
 import { gitIn, projectBody } from "../skills/wrapup/scripts/checkpoints.mjs";
 import { LINKAGE, parseLinkage, ruleHits } from "../skills/wrapup/scripts/linkage.mjs";
-import { readHookInput, traceFailure } from "../skills/wrapup/scripts/hook-trace.mjs";
+import { readHookInput, traceFailure, hookStartDir } from "../skills/wrapup/scripts/hook-trace.mjs";
 
 const SUBJECTS = 5, FILES = 8;
 
@@ -27,8 +27,7 @@ const list = (items, max) => items.slice(0, max).map((x) => `\`${x}\``).join("ã€
 
 function main() {
   const input = readHookInput("parallel-notice");
-  const start = input.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd();
-  const top = gitIn(start)(["rev-parse", "--show-toplevel"]);
+  const top = gitIn(hookStartDir(input))(["rev-parse", "--show-toplevel"]);
   if (top.status !== 0) return null;
   const root = top.out.trim();
   const git = gitIn(root);

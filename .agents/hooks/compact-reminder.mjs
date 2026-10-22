@@ -8,7 +8,7 @@
 
 import process from "node:process";
 import { gitIn } from "../skills/wrapup/scripts/checkpoints.mjs";
-import { readHookInput, traceFailure } from "../skills/wrapup/scripts/hook-trace.mjs";
+import { readHookInput, traceFailure, hookStartDir } from "../skills/wrapup/scripts/hook-trace.mjs";
 
 // 输出只用 ASCII(中文转成 \uXXXX):Windows PowerShell 5.1 经管道转发时按系统代码页解码,非 ASCII 会被解乱
 function asciiJson(value) {
@@ -21,7 +21,7 @@ function main() {
   const input = readHookInput("compact-reminder");
   if (input.source !== "compact") return null;
   const parts = ["[一致性机制] 上下文刚被压缩:继续工作前先重读 `PROJECT.md` 与 `一致性机制/运行规则.md`;用户说「收尾」就运行 wrapup。"];
-  const git = gitIn(input.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd());
+  const git = gitIn(hookStartDir(input));
   const ok = (args) => { const r = git(args); return r.status === 0 ? r.out.trim() : ""; };
   const canonical = ok(["config", "--get", "projectConsistency.canonicalBranch"]);
   const current = ok(["symbolic-ref", "--quiet", "--short", "HEAD"]);

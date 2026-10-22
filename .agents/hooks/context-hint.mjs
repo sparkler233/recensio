@@ -7,13 +7,16 @@
 // 会话记录是宿主的内部格式,没有公开约定:读不到、认不出就不提示,不阻塞宿主;意外出错只在 Git 目录留一行失败记录。
 // Claude Code 的记录里没有窗口大小,按 token 数提示,默认一条线 45 万;可用 Git 配置改(逗号分隔):
 //   git config projectConsistency.contextHintTokens "450000"
-// 同一条线在一个会话里只提示一次;上下文被压缩、用量回落后重新计。去重记录放在本 worktree 的 Git 目录(pck-context-hint.json)。
+// 同一条线在一个会话里只提示一次;用量跌到线的一半以下(上下文被压缩)后重新计,宿主清掉旧的思考内容那种小幅回落不算。
+// 去重记录放在本 worktree 的 Git 目录(pck-context-hint.json)。后台任务回报等自动消息触发的一轮(提示词以 `<标签` 开头)不提示、不记录,
+// 免得提示落在没有用户的回合里、却已记为提示过。
+// 仓库按 Claude Code 的项目目录找;会话的 shell 停在别的 worktree 里时,说不准会话在哪条分支上工作,不附分支那一句。
 
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { gitIn } from "../skills/wrapup/scripts/checkpoints.mjs";
-import { readHookInput, traceFailure } from "../skills/wrapup/scripts/hook-trace.mjs";
+import { readHookInput, traceFailure, hookStartDir } from "../skills/wrapup/scripts/hook-trace.mjs";
 
 const DEFAULT_TOKENS = [450000];
 const TAILS = [1024 * 1024, 8 * 1024 * 1024]; // 先读末尾 1 MB,找不到用量记录再读 8 MB
@@ -65,37 +68,43 @@ const wan = (n) => `${(n / 10000).toFixed(n >= 100000 ? 0 : 1)} 万`;
 
 function main() {
   const input = readHookInput("context-hint");
+  if (typeof input.prompt === "string" && /^\s*<[a-z][\w-]*[\s>]/i.test(input.prompt)) return null; // 自动消息触发的一轮
   const transcript = input.transcript_path;
   if (!transcript || typeof transcript !== "string") return null;
   const used = lastUsage(transcript);
   if (!used) return null;
 
-  const git = gitIn(input.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd());
+  const git = gitIn(hookStartDir(input));
   const ok = (args) => { const r = git(args); return r.status === 0 ? r.out.trim() : ""; };
   const gitDir = ok(["rev-parse", "--absolute-git-dir"]);
   if (!gitDir) return null; // 不在 Git 仓库里:没处记去重,宁可不提示
   const statePath = path.join(gitDir, "pck-context-hint.json");
 
-  const level = thresholds(ok(["config", "--get", "projectConsistency.contextHintTokens"])).filter((x) => used >= x).length; // 已经过了几条线
+  const lines = thresholds(ok(["config", "--get", "projectConsistency.contextHintTokens"]));
+  const level = lines.filter((x) => used >= x).length; // 已经过了几条线
   const session = String(input.session_id || "nosession").slice(0, 160);
   let state = {};
   try { state = JSON.parse(fs.readFileSync(statePath, "utf8")); } catch {}
   if (!state || typeof state !== "object" || Array.isArray(state)) state = {};
   const seen = Number(state[session]?.level) || 0;
-  if (level === seen) return null;
-  // 过了新的线就提示;用量回落(压缩之后)只更新记录,不提示
+  // 过了新的线就提示;用量回落时只更新记录、不提示,跌到线的一半以下这条线才重新计
+  const now = level > seen ? level : Math.min(seen, lines.filter((x) => used >= x / 2).length);
+  if (now === seen) return null;
   const keep = Object.entries(state).filter(([k]) => k !== session).slice(-(KEEP_SESSIONS - 1));
-  const next = Object.fromEntries([...keep, [session, { level, at: new Date().toISOString() }]]);
+  const next = Object.fromEntries([...keep, [session, { level: now, at: new Date().toISOString() }]]);
   try { fs.writeFileSync(statePath, JSON.stringify(next)); } catch (e) {
     traceFailure("context-hint", `hint state not saved: ${e.code || e.message}`, gitDir);
     return null; // 记不下来就不提示,免得每轮都重复
   }
-  if (level < seen) return null;
+  if (now < seen) return null;
 
   const parts = [`[一致性机制] 本会话的上下文已用约 ${wan(used)} token。手上的事到一个段落时,向用户建议收尾(wrapup);收尾后可以开新会话用 catchup 接上,比压缩后继续更稳妥。要不要收尾由用户决定。`];
   const canonical = ok(["config", "--get", "projectConsistency.canonicalBranch"]);
   const current = ok(["symbolic-ref", "--quiet", "--short", "HEAD"]);
-  if (canonical && current && current !== canonical) parts.push("在任务分支上,收尾就是做一次检查点。");
+  const top = ok(["rev-parse", "--show-toplevel"]);
+  const cwdTop = input.cwd ? gitIn(input.cwd)(["rev-parse", "--show-toplevel"]) : null;
+  const elsewhere = cwdTop && cwdTop.status === 0 && path.resolve(cwdTop.out.trim()) !== path.resolve(top);
+  if (canonical && current && current !== canonical && !elsewhere) parts.push("在任务分支上,收尾就是做一次检查点。");
   return parts.join("");
 }
 

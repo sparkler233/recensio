@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // 一致性机制 version: 2026-10-22
-// 一次输出 catchup / wrapup 需要的 Git 范围,JSON 格式,模型直接取值,不再抄写哈希。
-// 用法:node scope.mjs            → 基线、基线后提交、改动清单、工作区(含未跟踪文件摘要)
+// 一次输出 catchup / wrapup 需要的 Git 范围,JSON 格式,模型直接取值,不再抄写哈希。开头的 summary 是几行人读的摘要,细节在后面的字段。
+// 用法:node scope.mjs            → 基线、基线后提交、改动清单、工作区(含未跟踪文件摘要;三类条目都有 status,未跟踪为 ?)、
+//                                   本 worktree「待提交」里的决策(pending_decisions)
 //       node scope.mjs --overview → 另加最近 15 条提交标题(沿 first-parent:一次并进主线只占一行,被合并进来的分支提交不逐条列出)、
 //                                   本 worktree「待提交」里的决策(pending_decisions)、目录一层清单、分支状态(当前分支的任务检查点与和主线的关系,
 //                                   其他分支的任务、领先 / 落后、是否已全部进主线、未提交改动、还没进主线的决策)、推送异常;
@@ -10,7 +11,8 @@
 //                                   分支上另给主线一侧改动命中的联动规则(rules_hit_by_canonical);
 //                                   上次 hook 自检通过以来 hook 留下的失败记录(hook_failures:条数与最近几行,没有则不给)
 // --overview 可加 --host codex|claude|unknown,另给 startup_check:只读检查必要文件与当前宿主项目级接线;不执行 hook、不证明宿主已信任或运行。
-// 默认模式另给 hints:整理线索(本次涉及的文档中大量重复的行、没有被任何文档引用的文档),只供模型判断是否提醒整理;
+// 默认模式另给 hints:整理线索,只供模型判断是否提醒整理——本次涉及的文档中大量重复的行(表格行、代码块、分隔线不算)、
+// 没有被任何文档引用的文档(`_manifest.md` 不算)、PROJECT「总体状态」与 AGENTS.md 自上次整理以来涨了多少、本次是否只增未删(growth);
 // 以及 linkage:本次范围(基线后已提交与工作区改动)按路径命中的联动规则 rules_hit,和脚本判断不全、要模型自行判断的
 // rules_not_checked(触发里没有路径,或还有文字条件而按路径没命中);是否成立、要不要改由模型按规则原文判断
 
@@ -152,7 +154,7 @@ function worktree() {
     if (y !== " ") result.unstaged.push({ status: y, ...where, ...(unstagedStat[p] || {}) });
   }
   const total = result.untracked.length;
-  result.untracked = result.untracked.slice(0, LIST_MAX).map((p) => (p.endsWith("/") ? dirSummary(p) : fileSummary(p)));
+  result.untracked = result.untracked.slice(0, LIST_MAX).map((p) => ({ status: "?", ...(p.endsWith("/") ? dirSummary(p) : fileSummary(p)) }));
   if (total > LIST_MAX) result.untracked_truncated = total - LIST_MAX;
   return result;
 }
@@ -244,16 +246,74 @@ function overviewInfo(guard) {
     if (behind || ahead) anomalies.push({ kind: "upstream_diverged", upstream, ahead, behind });
   }
   const branches = guard.canonical_branch ? branchInfo(guard.canonical_branch, guard.current_branch ?? null, worktreeOf) : { branches_note: "canonical_unconfigured" };
-  // 本 worktree「待提交」里还没迁出的决策(读工作区的 PROJECT.md,含未提交的改动)
-  let pending_decisions = [];
-  try { pending_decisions = pendingIn(readFileSync(path.join(root, "PROJECT.md"), "utf8")); } catch {}
   // 最近提交沿 first-parent:并进主线的合并提交与它的第二父提交标题相同,再加同步提交,逐条列出会把一次合并写成两三行
   const hook_failures = failuresSinceSelfcheck(root);
-  return { recent_commits: commits("HEAD", ["-15", "--first-parent"]), pending_decisions, top_files, tree, ...branches, anomalies,
+  return { recent_commits: commits("HEAD", ["-15", "--first-parent"]), top_files, tree, ...branches, anomalies,
     ...(hook_failures ? { hook_failures } : {}) };
 }
 
 const MECH = [".agents/", ".claude/", ".codex/", "一致性机制/"];
+// 数重复行时不算的:代码块里的行、表格行(含分隔行)、分隔线——它们本来就重复
+function proseLines(s) {
+  const out = [];
+  let fence = null;
+  for (const raw of s.split("\n")) {
+    const l = raw.trim(), f = l.match(/^(`{3,}|~{3,})/);
+    if (f) { fence = fence ? (l.startsWith(fence) ? null : fence) : f[1]; continue; }
+    if (fence || l.startsWith("|") || /^([-*_])(\s*\1){2,}$/.test(l)) continue;
+    if (l.length >= 8) out.push(l);
+  }
+  return out;
+}
+// 只增不减的入口没有信号:PROJECT「总体状态」与 AGENTS.md 自上次整理(比上一版少一成以上,删掉几句不算)以来涨了多少字。
+// 沿 first-parent 往回看最近 GROWTH_LOOKBACK 次改动,涨了 GROWTH_MIN 字以上、且本次改过时才给;本次就在整理时不给。
+// only_added_this_time:本次(基线之后)只加了行、没删也没改
+const GROWTH = [{ file: "PROJECT.md", section: "总体状态" }, { file: "AGENTS.md" }], GROWTH_MIN = 3000, GROWTH_LOOKBACK = 60, TRIMMED = 0.9;
+function sectionText(s, name) {
+  if (s === null || !name) return s;
+  const rows = s.split("\n"), level = (l) => (l.match(/^(#{1,6})\s/) || [, ""])[1].length;
+  const start = rows.findIndex((l) => level(l) >= 2 && l.includes(name));
+  if (start < 0) return null;
+  const end = rows.findIndex((l, i) => i > start && level(l) && level(l) <= level(rows[start]));
+  return rows.slice(start, end < 0 ? rows.length : end).join("\n");
+}
+function blobs(specs) { // 一次 cat-file 取多个版本;取不到的为 null
+  if (!specs.length) return [];
+  const r = spawnSync("git", ["cat-file", "--batch"], { cwd: root, input: specs.join("\n") + "\n", maxBuffer: 256 * 1024 * 1024, windowsHide: true });
+  if (r.status !== 0) return specs.map(() => null);
+  const buf = r.stdout, out = [];
+  let at = 0;
+  for (let k = 0; k < specs.length; k += 1) {
+    const nl = buf.indexOf(10, at);
+    if (nl < 0) { out.push(null); continue; }
+    const head = buf.subarray(at, nl).toString("utf8").split(" ");
+    if (head[1] !== "blob") { out.push(null); at = nl + 1; continue; }
+    const size = Number(head[2]);
+    out.push(buf.subarray(nl + 1, nl + 1 + size).toString("utf8"));
+    at = nl + 1 + size + 1;
+  }
+  return out;
+}
+function growthHints(text, base) {
+  const out = [];
+  for (const { file, section } of GROWTH) {
+    const now = sectionText(text(file), section);
+    if (now === null) continue;
+    const hist = lines(git(["log", "--first-parent", `-${GROWTH_LOOKBACK}`, "--format=%H %as", "HEAD", "--", file])).map((l) => l.split(" "));
+    const old = blobs(hist.map(([h]) => `${h}:${file}`)).map((t) => sectionText(t, section));
+    const sizes = [now.length, ...old.map((t) => (t === null ? null : t.length))];
+    const trim = sizes.findIndex((n, i) => i + 1 < sizes.length && n !== null && sizes[i + 1] !== null && n < sizes[i + 1] * TRIMMED);
+    if (trim === 0) continue; // 本次就在整理
+    const floor = trim > 0 ? sizes[trim] : sizes.filter((n) => n !== null).pop();
+    const before = base ? sectionText(blobs([`${base}:${file}`])[0], section) : null;
+    if (before === now || now.length - floor < GROWTH_MIN) continue;
+    const kept = new Set(now.split("\n"));
+    out.push({ file, ...(section ? { section } : {}), chars: now.length, chars_after_last_trim: floor,
+      last_trim: trim > 0 ? hist[trim - 1][1] : null, changes_since_trim: trim > 0 ? trim - 1 : hist.length,
+      only_added_this_time: before === null ? null : before.split("\n").every((l) => kept.has(l)) });
+  }
+  return out;
+}
 function hints(out) {
   const text = (rel) => { try { const s = readFileSync(path.join(root, rel), "utf8"); return s.includes("\u0000") ? null : s; } catch { return null; } };
   const md = lines(git(["ls-files", "*.md"])).filter((f) => !MECH.some((m) => f.startsWith(m)));
@@ -265,7 +325,7 @@ function hints(out) {
   const repeated_lines = [];
   for (const f of touched) {
     const counts = {};
-    for (const l of (text(f) || "").split("\n").map((x) => x.trim()).filter((x) => x.length >= 8)) counts[l] = (counts[l] || 0) + 1;
+    for (const l of proseLines(text(f) || "")) counts[l] = (counts[l] || 0) + 1;
     for (const [line, count] of Object.entries(counts)) if (count >= 5) repeated_lines.push({ file: f, count, line: line.slice(0, 80) });
   }
   const corpus = md.map((f) => [f, text(f) || ""]);
@@ -275,10 +335,12 @@ function hints(out) {
     return corpus.some(([g, s]) => g !== f && keys.some((k) => s.includes(k)));
   };
   const top = new Set(["PROJECT.md", "AGENTS.md", "CLAUDE.md", "README.md"]);
-  const unreferenced_docs = md.filter((f) => !top.has(f) && !referenced(f)).slice(0, 10);
+  const unreferenced_docs = md.filter((f) => !top.has(f) && path.posix.basename(f) !== "_manifest.md" && !referenced(f)).slice(0, 10);
+  const growth = growthHints(text, out.base);
   const h = {};
   if (repeated_lines.length) h.repeated_lines = repeated_lines.slice(0, 10);
   if (unreferenced_docs.length) h.unreferenced_docs = unreferenced_docs;
+  if (growth.length) h.growth = growth;
   return Object.keys(h).length ? h : null;
 }
 
@@ -295,8 +357,30 @@ function linkageInfo(out) {
   return { rules_hit: ruleHits(l, files), rules_not_checked: notChecked(l, files) };
 }
 
+// 几行人读的摘要,放在输出开头;细节以后面的字段为准
+function summary(out) {
+  const short = (h) => (h ? h.slice(0, 7) : "无");
+  const w = out.worktree, s = [];
+  const where = out.branch ? `分支 ${out.branch}${out.branch === out.canonical_branch ? "(主线)" : out.canonical_branch ? `(主线是 ${out.canonical_branch})` : "(主线未配置)"}` : "HEAD 不在分支上";
+  s.push(`${where};基线 ${short(out.base)}${out.base && out.base === out.synced ? "(synced)" : ""};可推进 synced:${out.can_advance ? "是" : `否(${out.blockers.join("、") || "见 blockers"})`}`);
+  if (out.commits_since_base) s.push(`基线后 ${out.commits_since_base.length} 个提交、${out.committed_since_base.length} 个文件已提交;工作区:暂存 ${w.staged.length}、未暂存 ${w.unstaged.length}、未跟踪 ${w.untracked.length + (w.untracked_truncated || 0)}`);
+  else s.push(`没有可靠基线;工作区:暂存 ${w.staged.length}、未暂存 ${w.unstaged.length}、未跟踪 ${w.untracked.length + (w.untracked_truncated || 0)}`);
+  if (out.pending_decisions.length) s.push(`「待提交」${out.pending_decisions.length} 条:${out.pending_decisions.map((d) => (d.match(/决策\s*\d+/) || [d.slice(0, 30)])[0]).join("、")}`);
+  const l = out.linkage;
+  if (l && l.recognized !== false && l.rules_hit) s.push(`联动:按路径命中 ${l.rules_hit.length} 条、要自行判断 ${(l.rules_not_checked || []).length} 条`);
+  if (out.hints) s.push(`整理线索:${Object.keys(out.hints).join("、")}`);
+  if (out.other_branches?.length) s.push(`其他分支 ${out.other_branches.length} 个:${out.other_branches.map((b) => b.branch).join("、")}`);
+  if (out.anomalies?.length) s.push(`异常:${out.anomalies.map((a) => a.kind).join("、")}`);
+  if (out.hook_failures) s.push(`hook 失败记录 ${out.hook_failures.count} 条`);
+  if (out.startup_check?.issues?.length) s.push(`启动检查发现 ${out.startup_check.issues.length} 个问题`);
+  return s;
+}
+
 const guard = guardState();
 const base = guard && guard.scope_base ? guard.scope_base : null;
+// 本 worktree「待提交」里还没迁出的决策(读工作区的 PROJECT.md,含未提交的改动)
+let pending_decisions = [];
+try { pending_decisions = pendingIn(readFileSync(path.join(root, "PROJECT.md"), "utf8")); } catch {}
 const out = {
   branch: guard.current_branch ?? null,
   canonical_branch: guard.canonical_branch ?? null,
@@ -308,6 +392,7 @@ const out = {
   commits_since_base: base ? commits(`${base}..HEAD`) : null,
   committed_since_base: base ? nameStatus([base, "HEAD"]) : null, // 基线后已提交的文件(改名另给原路径 from);未提交的见 worktree
   worktree: worktree(),
+  pending_decisions,
 };
 if (!base) out.note = "no_reliable_base: 不猜替代基线,见 guard 字段";
 if (guard.error) out.guard_error = guard.error;
@@ -323,4 +408,4 @@ if (overview) {
   }
 }
 else { out.linkage = linkageInfo(out); const h = hints(out); if (h) out.hints = h; }
-process.stdout.write(JSON.stringify(out) + "\n");
+process.stdout.write(JSON.stringify({ summary: summary(out), ...out }) + "\n");

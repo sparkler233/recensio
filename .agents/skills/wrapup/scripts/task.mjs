@@ -20,7 +20,8 @@
 //       主线又前进了、或主线所在目录有未提交改动时拒绝,不改动任何东西
 //   node task.mjs close <分支> [--abandon]
 //       收工:分支的改动已全部进主线、worktree 没有未提交改动时,删 worktree 和分支。还有未进主线的改动时拒绝,
-//       列出会丢掉的提交与「待提交」决策;经用户确认放弃后加 --abandon。须在别的 worktree 中运行
+//       列出会丢掉的提交与「待提交」决策;经用户确认放弃后加 --abandon。须在别的 worktree 中运行。
+//       宿主归档会话后 worktree 可能已脱离分支(detached):HEAD 正好是该分支末端、且只有这一个时,当作它的 worktree 一并删除
 // 退出码:0 完成或只是报告状态;1 执行出错;2 用法错误;3 被拦下(blocked,附原因)
 
 import process from "node:process";
@@ -86,8 +87,10 @@ function worktrees() {
   const list = [];
   let wt = null;
   for (const l of lines(ok(["worktree", "list", "--porcelain"]))) {
-    if (l.startsWith("worktree ")) { wt = { path: l.slice(9), branch: null }; list.push(wt); }
+    if (l.startsWith("worktree ")) { wt = { path: l.slice(9), branch: null, head: null, detached: false }; list.push(wt); }
+    else if (l.startsWith("HEAD ") && wt) wt.head = l.slice(5);
     else if (l.startsWith("branch refs/heads/") && wt) wt.branch = l.slice(18);
+    else if (l === "detached" && wt) wt.detached = true;
   }
   return list;
 }
@@ -352,7 +355,10 @@ if (cmd === "close") {
   const head = (ok(["rev-parse", "--verify", "-q", `${ref}^{commit}`]) || "").trim();
   if (!head) blocked(["branch_missing"], { branch });
   if (current === branch) blocked(["run_from_other_worktree"], { branch, next: "在主线或别的 worktree 中运行 close" });
-  const wt = worktrees().find((w) => w.branch === branch) || null;
+  const all = worktrees();
+  // 宿主归档会话后留下的 worktree 脱离了分支;HEAD 是这个分支末端的只认唯一的一个,不是主 worktree,也不是运行本命令的这个
+  const loose = all.slice(1).filter((w) => w.detached && w.head === head && path.resolve(w.path) !== path.resolve(root));
+  const wt = all.find((w) => w.branch === branch) || (loose.length === 1 ? loose[0] : null);
   const base = (ok(["merge-base", canonicalRef, ref]) || "").trim();
   const unintegrated = base ? git(["diff", "--quiet", base, ref, "--"]).status !== 0 : true;
   let dropped = null;
@@ -373,7 +379,8 @@ if (cmd === "close") {
   const left = taskBranches();
   emit({
     status: "closed", branch, head, abandoned: Boolean(unintegrated), ...(dropped ? { dropped } : {}),
-    worktree_removed: wt ? wt.path : null,
+    worktree_removed: wt ? wt.path : null, ...(wt && wt.detached ? { worktree_was_detached: true } : {}),
+    ...(!wt && loose.length > 1 ? { detached_worktrees_left: loose.map((w) => w.path), note_detached: "有几个脱离分支的 worktree 都停在这个分支末端,分不清是哪一个,没有删" } : {}),
     remaining_task_branches: left,
     note: left.length ? "仍有任务分支在并行" : "已没有任务分支,回到单线程",
     recover: `误删时,在 git gc 之前可用 git branch ${branch} ${head.slice(0, 12)} 找回分支`,
