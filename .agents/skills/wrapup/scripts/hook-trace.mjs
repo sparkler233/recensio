@@ -1,4 +1,4 @@
-// 一致性机制 version: 2026-10-22
+// 一致性机制 version: 2026-12-03
 // hook 失败留痕,供三个 hook、自检命令与 scope.mjs 使用,只此一份。
 // hook 照旧失败时静默放行,只在 Git 公共目录(各 worktree 共用)的 pck-hook-failures.log 追加一行:
 // 时间、hook、宿主、简短原因,以制表符分隔。正常的静默(没什么可提醒)不算失败。
@@ -16,9 +16,36 @@ const KEEP = 100, REASON_MAX = 200;
 const startDir = () => process.env.CLAUDE_PROJECT_DIR || process.cwd();
 const host = () => (process.env.CLAUDE_PROJECT_DIR ? "claude" : "codex");
 
-// hook 从哪个目录找仓库:Claude Code 给了项目目录(CLAUDE_PROJECT_DIR)就用它——会话的 shell 可能停在别的 worktree 里,
-// 宿主传来的 cwd 会指向那条分支;没有时(Codex)用宿主传来的 cwd
-export const hookStartDir = (input) => process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd();
+// hook 从哪个目录找仓库:会话属于它启动时所在的 worktree。
+// Codex 没有项目目录,用宿主传来的 cwd。Claude Code 的会话记录放在以启动目录命名的文件夹里(不是字母数字的字符都换成 -),
+// 与本仓库哪个 worktree 对得上就用哪个:桌面版自建 worktree 的会话,项目目录(CLAUDE_PROJECT_DIR)也指向主目录,只有启动目录在 worktree。
+// 对不上时用项目目录:不用 cwd,因为主线会话的 shell 可能正停在某个任务 worktree 里。
+export const hookStartDir = (input) => {
+  const projectDir = process.env.CLAUDE_PROJECT_DIR;
+  if (!projectDir) return input.cwd || process.cwd();
+  return sessionWorktree(input.transcript_path, projectDir) || projectDir;
+};
+
+const folderName = (dir) => dir.replace(/[^a-zA-Z0-9]/g, "-");
+// 宿主把太长的文件夹名截断后加后缀,只比前 200 个字符
+const sameFolder = (folder, name) => folder === name || folder.startsWith(name + "-") || (name.length > 200 && folder.startsWith(name.slice(0, 200)));
+function sessionWorktree(transcript, projectDir) {
+  if (typeof transcript !== "string" || !transcript) return null;
+  const folder = path.basename(path.dirname(transcript));
+  const r = spawnSync("git", ["worktree", "list", "--porcelain"], { cwd: projectDir, encoding: "utf8", windowsHide: true });
+  if (r.status !== 0) return null;
+  let best = null, bestLength = 0;
+  for (const line of r.stdout.split("\n")) {
+    if (!line.startsWith("worktree ")) continue;
+    const dir = line.slice(9);
+    const names = [folderName(dir)];
+    try { names.push(folderName(fs.realpathSync(dir))); } catch {}
+    // 从 worktree 的子目录启动时文件夹名会更长;几个 worktree 都对得上时取名字最长的(主目录的名字常是任务 worktree 名字的前缀)
+    const hit = names.filter((n) => sameFolder(folder, n)).reduce((m, n) => Math.max(m, n.length), 0);
+    if (hit > bestLength) { best = dir; bestLength = hit; }
+  }
+  return best;
+}
 
 // Git 公共目录下的日志路径;不在 Git 仓库里时为 null
 export function failureLogPath(cwd = startDir()) {

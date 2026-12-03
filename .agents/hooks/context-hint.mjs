@@ -1,16 +1,16 @@
 #!/usr/bin/env node
-// 一致性机制 version: 2026-10-22
+// 一致性机制 version: 2026-12-03
 // 用量提示 hook:每轮开始时运行,只接在 Claude Code 的 UserPromptSubmit。
 // 从 Claude Code 的会话记录里读出上下文已经用了多少;过线时提示一次,同时给模型(additionalContext)和用户(systemMessage)。
 // 只报用量和一句做法:手上的事是否到了一个段落由模型判断,要不要收尾由用户决定;不保存任何工作内容,不做 Git 改动。
 // Codex 不接:它压缩频繁,用量回落后会反复提示。
 // 会话记录是宿主的内部格式,没有公开约定:读不到、认不出就不提示,不阻塞宿主;意外出错只在 Git 目录留一行失败记录。
-// Claude Code 的记录里没有窗口大小,按 token 数提示,默认一条线 45 万;可用 Git 配置改(逗号分隔):
-//   git config projectConsistency.contextHintTokens "450000"
+// Claude Code 的记录里没有窗口大小,按 token 数提示,默认一条线 55 万;可用 Git 配置改(逗号分隔):
+//   git config projectConsistency.contextHintTokens "550000"
 // 同一条线在一个会话里只提示一次;用量跌到线的一半以下(上下文被压缩)后重新计,宿主清掉旧的思考内容那种小幅回落不算。
 // 去重记录放在本 worktree 的 Git 目录(pck-context-hint.json)。后台任务回报等自动消息触发的一轮(提示词以 `<标签` 开头)不提示、不记录,
 // 免得提示落在没有用户的回合里、却已记为提示过。
-// 仓库按 Claude Code 的项目目录找;会话的 shell 停在别的 worktree 里时,说不准会话在哪条分支上工作,不附分支那一句。
+// 仓库按会话启动时所在的 worktree 找(见 hook-trace.mjs 的 hookStartDir);会话的 shell 停在别的 worktree 里时,说不准会话在哪条分支上工作,不附分支那一句。
 
 import fs from "node:fs";
 import path from "node:path";
@@ -18,7 +18,7 @@ import process from "node:process";
 import { gitIn } from "../skills/wrapup/scripts/checkpoints.mjs";
 import { readHookInput, traceFailure, hookStartDir } from "../skills/wrapup/scripts/hook-trace.mjs";
 
-const DEFAULT_TOKENS = [450000];
+const DEFAULT_TOKENS = [550000];
 const TAILS = [1024 * 1024, 8 * 1024 * 1024]; // 先读末尾 1 MB,找不到用量记录再读 8 MB
 const KEEP_SESSIONS = 20;
 

@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-// 一致性机制 version: 2026-10-22
+// 一致性机制 version: 2026-12-03
 // 一次输出 catchup / wrapup 需要的 Git 范围,JSON 格式,模型直接取值,不再抄写哈希。开头的 summary 是几行人读的摘要,细节在后面的字段。
 // 用法:node scope.mjs            → 基线、基线后提交、改动清单、工作区(含未跟踪文件摘要;三类条目都有 status,未跟踪为 ?)、
 //                                   本 worktree「待提交」里的决策(pending_decisions)
 //       node scope.mjs --overview → 另加最近 15 条提交标题(沿 first-parent:一次并进主线只占一行,被合并进来的分支提交不逐条列出)、
 //                                   本 worktree「待提交」里的决策(pending_decisions)、目录一层清单、分支状态(当前分支的任务检查点与和主线的关系,
 //                                   其他分支的任务、领先 / 落后、是否已全部进主线、未提交改动、还没进主线的决策)、推送异常;
+//                                   已进主线、没检出在任何 worktree 里却还留着的分支(merged_branches,没有则不给);
 //                                   不变式的提醒:分支有主线之外的提交却找不到检查点(handoff_missing,如 rebase 之后),
 //                                   与别的分支共有还没进主线的提交(shares_unmerged_with,分支之间直接合并过,对方的决策会被一起带进主线);
 //                                   分支上另给主线一侧改动命中的联动规则(rules_hit_by_canonical);
@@ -187,13 +188,16 @@ function relation(ref, canonicalRef, detail) {
     overlap: mine.filter((f) => theirSet.has(f)), rules_hit_by_canonical: rules, merge_into_canonical: merge };
 }
 
-// 当前在分支上:current_branch_state 给出任务状态与和主线的关系;other_branches 列出其他有主线没有的提交、或检出在某个 worktree 中的分支
+// 当前在分支上:current_branch_state 给出任务状态与和主线的关系;other_branches 列出其他有主线没有的提交、或检出在某个 worktree 中的分支;
+// merged_branches 列出已进主线、没检出在任何 worktree 里却还留着的分支(收工时没删、或宿主自己建的),不列就越积越多
 function branchInfo(canonical, current, worktreeOf) {
   const canonicalRef = `refs/heads/${canonical}`;
   if (!git(["rev-parse", "--verify", "-q", `${canonicalRef}^{commit}`])) return { branches_note: "canonical_ref_missing" };
   const info = {};
   const unmerged = lines(git(["branch", "--no-merged", canonicalRef, "--format=%(refname:short)"]));
   const all = [...new Set([...unmerged, ...Object.keys(worktreeOf), ...(current && current !== canonical ? [current] : [])])].filter((b) => b !== canonical).sort();
+  const left = lines(git(["branch", "--merged", canonicalRef, "--format=%(refname:short)"])).filter((b) => b !== canonical && !all.includes(b)).sort();
+  if (left.length) info.merged_branches = left;
   // 各分支还没进主线的提交;两个分支共有这样的提交,说明它们之间直接合并过
   const own = new Map(all.map((b) => [b, new Set(lines(git(["rev-list", "-n", "500", `refs/heads/${b}`, `^${canonicalRef}`])))]));
   const shares = (b) => all.filter((o) => o !== b && [...own.get(b)].some((h) => own.get(o).has(h)));
@@ -369,7 +373,14 @@ function summary(out) {
   const l = out.linkage;
   if (l && l.recognized !== false && l.rules_hit) s.push(`联动:按路径命中 ${l.rules_hit.length} 条、要自行判断 ${(l.rules_not_checked || []).length} 条`);
   if (out.hints) s.push(`整理线索:${Object.keys(out.hints).join("、")}`);
-  if (out.other_branches?.length) s.push(`其他分支 ${out.other_branches.length} 个:${out.other_branches.map((b) => b.branch).join("、")}`);
+  if (out.other_branches?.length) {
+    const done = out.other_branches.filter((b) => b.merged).length;
+    s.push(`其他分支 ${out.other_branches.length} 个${done ? `(${done} 个已全部进主线)` : ""}:${out.other_branches.map((b) => b.branch).join("、")}`);
+  }
+  if (out.merged_branches?.length) {
+    const m = out.merged_branches, show = m.slice(0, 10).join("、") + (m.length > 10 ? ` 等` : "");
+    s.push(`已进主线还留着的分支 ${m.length} 个:${show}(不再用时可用 task.mjs close 收工)`);
+  }
   if (out.anomalies?.length) s.push(`异常:${out.anomalies.map((a) => a.kind).join("、")}`);
   if (out.hook_failures) s.push(`hook 失败记录 ${out.hook_failures.count} 条`);
   if (out.startup_check?.issues?.length) s.push(`启动检查发现 ${out.startup_check.issues.length} 个问题`);

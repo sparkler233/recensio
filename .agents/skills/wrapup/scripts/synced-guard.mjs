@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 一致性机制 version: 2026-10-22
+// 一致性机制 version: 2026-12-03
 // synced 的操作入口:检查能否推进、按条件创建或推进本地 `refs/pck/synced` 指针。输出 JSON。
 // 另有一处推进:并行时 `task.mjs land --finish` 在主线快进到合并提交之后推进 synced(它在任务分支的 worktree 里运行,不满足这里「在主线上」的条件)。
 // 用法:node synced-guard.mjs inspect   只检查,不做改动

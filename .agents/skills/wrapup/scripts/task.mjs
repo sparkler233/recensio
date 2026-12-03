@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 一致性机制 version: 2026-10-22
+// 一致性机制 version: 2026-12-03
 // 并行的机械部分:开工、同步主线、并进主线、收工。只做 Git 操作并报告结果,JSON 格式;要判断的事留给模型与用户。
 // 三条不变式:主线只前进,每一步都经过检查;交接写在分支上;不动别人的东西。满足它们,其余怎么做由 Harness 与用户决定,
 // 本脚本只是便捷工具。存在未收工的任务分支就是在并行,全部收工即回到单线程。需要 Git 2.38 及以上,版本不够时拦下并说明。
@@ -21,13 +21,14 @@
 //   node task.mjs close <分支> [--abandon]
 //       收工:分支的改动已全部进主线、worktree 没有未提交改动时,删 worktree 和分支。还有未进主线的改动时拒绝,
 //       列出会丢掉的提交与「待提交」决策;经用户确认放弃后加 --abandon。须在别的 worktree 中运行。
-//       宿主归档会话后 worktree 可能已脱离分支(detached):HEAD 正好是该分支末端、且只有这一个时,当作它的 worktree 一并删除
+//       宿主归档会话后 worktree 可能已脱离分支(detached):HEAD 正好是该分支末端、且只有这一个时,当作它的 worktree 一并删除。
+//       默认的「<仓库名>.worktrees/」目录空了就一并删掉。已进主线、没检出的分支(catchup 概览的 merged_branches)也用它删
 // 退出码:0 完成或只是报告状态;1 执行出错;2 用法错误;3 被拦下(blocked,附原因)
 
 import process from "node:process";
 import { readSynced, writeSynced } from "./synced-ref.mjs";
 import path from "node:path";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { readFileSync as readText, writeFileSync } from "node:fs";
@@ -374,6 +375,9 @@ if (cmd === "close") {
     const r = git(["worktree", "remove", wt.path]);
     if (r.status !== 0) emit({ status: "error", error: r.err || "git worktree remove failed", branch, worktree: wt.path }, 1);
   } else if (wt) git(["worktree", "prune"]);
+  // 默认放在主 worktree 旁的「<仓库名>.worktrees/」下:最后一个收工后,这个目录空了就删掉,不留空壳
+  const parent = wt ? path.dirname(path.resolve(wt.path)) : null;
+  if (parent && parent === path.resolve(path.dirname(all[0].path), `${path.basename(all[0].path)}.worktrees`)) { try { rmdirSync(parent); } catch {} }
   const d = git(["branch", "-D", branch]);
   if (d.status !== 0) emit({ status: "error", error: d.err || "git branch -D failed", branch }, 1);
   const left = taskBranches();

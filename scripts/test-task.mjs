@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 一致性机制 version: 2026-10-22
+// 一致性机制 version: 2026-12-03
 // 并行生命周期回归测试(决策 107–110):开工 → 工作 → 谁合并谁负责(land:自动检查点 → 同步 → 合并版 wrapup → 快进主线、推进 synced)
 // → 收工;以及每轮提示只在相关时出现、合并冲突在本分支解决、快进失败后重试(不相关时跳过重新检查、相关时要求重新检查)、
 // 「最近决策」冲突由脚本重新生成、主线目录不干净时拒绝、主线没检出时直接更新引用、合并后继续工作与新分支不沿用别人的任务名。
@@ -31,7 +31,11 @@ const hookRaw = (cwd) => { const out = run(process.execPath, [HOOK], cwd, 0, JSO
 const hook = (cwd) => { const o = hookRaw(cwd); return o ? o.hookSpecificOutput.additionalContext : null; };
 const COMPACT = path.join(kitRoot, ".agents", "hooks", "compact-reminder.mjs");
 const compact = (cwd, source) => { const out = run(process.execPath, [COMPACT], cwd, 0, JSON.stringify({ cwd, source })); return out ? JSON.parse(out).hookSpecificOutput.additionalContext : null; };
-// Claude Code 给了项目目录时按它找仓库,cwd 只是会话的 shell 停在哪里
+// 会话记录放在以启动目录命名的文件夹里:桌面版自建 worktree 的会话,项目目录也指向主目录,hook 按这个文件夹认出会话属于哪个 worktree
+const transcriptFrom = (dir) => path.join(os.tmpdir(), fs.realpathSync(dir).replace(/[^a-zA-Z0-9]/g, "-"), "s.jsonl");
+const hookFrom = (startDir, cwd) => { const out = run(process.execPath, [HOOK], cwd, 0, JSON.stringify({ cwd, transcript_path: transcriptFrom(startDir) })); return out ? JSON.parse(out) : null; };
+const compactFrom = (startDir, cwd) => { const out = run(process.execPath, [COMPACT], cwd, 0, JSON.stringify({ cwd, source: "compact", transcript_path: transcriptFrom(startDir) })); return out ? JSON.parse(out).hookSpecificOutput.additionalContext : null; };
+// Claude Code 给了项目目录、会话记录又对不上哪个 worktree 时按项目目录找仓库,cwd 只是会话的 shell 停在哪里
 const inProject = (projectDir, fn) => { process.env.CLAUDE_PROJECT_DIR = projectDir; try { return fn(); } finally { delete process.env.CLAUDE_PROJECT_DIR; } };
 const write = (dir, rel, text) => { fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); fs.writeFileSync(path.join(dir, rel), text); };
 const read = (dir, rel) => fs.readFileSync(path.join(dir, rel), "utf8");
@@ -156,7 +160,8 @@ try {
 
   // 提示:B 在同一文件上有未提交改动 → 提示交集,给模型也给用户,不要求同步;只提示一次
   write(b, "第三章.md", chapter("B 也改第二行", "B 改的第七行"));
-  const raw = hookRaw(b);
+  assert.equal(inProject(repo, () => hookFrom(repo, b)), null, "从主目录启动、shell 停在任务 worktree:按主线算,不提示");
+  const raw = inProject(repo, () => hookFrom(b, b)); // 从任务 worktree 启动的会话,项目目录指向主目录也按分支算
   assert.equal(raw.systemMessage, raw.hookSpecificOutput.additionalContext, "同一段文字也显示给用户");
   assert.match(raw.systemMessage, /新增 1 项:「并入 A:第三章按口径 A〔决策 2〕」/);
   assert.match(raw.systemMessage, /`第三章\.md`/);
@@ -175,6 +180,8 @@ try {
   assert.match(compact(b, "compact"), /任务分支 `task\/b` 上并行工作.*task\.mjs land.*task\.mjs sync`,不手抄/, "分支上附三条与做法");
   assert.doesNotMatch(inProject(repo, () => compact(b, "compact")), /任务分支/, "主线会话的 shell 停在任务 worktree 里:按项目目录算,不附分支的做法");
   assert.match(inProject(b, () => compact(repo, "compact")), /任务分支 `task\/b`/, "项目目录是任务 worktree");
+  assert.match(inProject(repo, () => compactFrom(b, b)), /任务分支 `task\/b`/, "从任务 worktree 启动的会话,项目目录指向主目录也附三条");
+  assert.doesNotMatch(inProject(repo, () => compactFrom(repo, b)), /任务分支/, "从主目录启动的会话按主线算");
   // C 没改相关文件:主线改了第三章与 PROJECT 生成的两段,与 C 不相关 → 不提示
   assert.equal(hook(cPath), null, "不相关的主线变化不提示");
 
@@ -383,6 +390,21 @@ try {
   assert.equal(cz2.worktree_removed, null, "两个都停在分支末端,分不清就不删");
   assert.deepEqual(cz2.detached_worktrees_left.sort(), [z2, other].sort());
   assert.equal(fs.existsSync(z2) && fs.existsSync(other), true);
+  for (const w of [z2, other]) git(repo, "worktree", "remove", "--force", w);
+
+  // 已进主线、没检出在任何 worktree 里的分支:概览列在 merged_branches,检出着的仍在 other_branches;close 照样能删
+  git(repo, "branch", "host/done", "main");
+  const last = task(repo, ["start", "task/last"]).worktree;
+  ov = node(repo, "scope.mjs", ["--overview"]);
+  assert.deepEqual(ov.merged_branches, ["home", "host/done"], "检出着的分支不算在里面(home 是前面切回主线后留下的)");
+  assert.equal(ov.other_branches.find((x) => x.branch === "task/last").merged, true);
+  assert.ok(ov.summary.some((l) => /其他分支 1 个\(1 个已全部进主线\)/.test(l)), "摘要点出已全部进主线的");
+  assert.ok(ov.summary.some((l) => /已进主线还留着的分支 2 个:home、host\/done\(不再用时可用 task\.mjs close 收工\)/.test(l)), "摘要列出还留着的分支");
+  for (const br of ["home", "host/done"]) assert.equal(task(repo, ["close", br]).worktree_removed, null, br);
+  // 最后一个收工后,「<仓库名>.worktrees/」空了就一并删掉
+  assert.equal(task(repo, ["close", "task/last"]).worktree_removed, last);
+  assert.equal(fs.existsSync(`${repo}.worktrees`), false, "不留空目录");
+  assert.equal(node(repo, "scope.mjs", ["--overview"]).merged_branches, undefined, "没有时不给");
 
   console.log("并行生命周期测试通过");
 } finally {
