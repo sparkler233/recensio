@@ -32,7 +32,10 @@ const hook = (cwd) => { const o = hookRaw(cwd); return o ? o.hookSpecificOutput.
 const COMPACT = path.join(kitRoot, ".agents", "hooks", "compact-reminder.mjs");
 const compact = (cwd, source) => { const out = run(process.execPath, [COMPACT], cwd, 0, JSON.stringify({ cwd, source })); return out ? JSON.parse(out).hookSpecificOutput.additionalContext : null; };
 // 会话记录放在以启动目录命名的文件夹里:桌面版自建 worktree 的会话,项目目录也指向主目录,hook 按这个文件夹认出会话属于哪个 worktree
-const transcriptFrom = (dir) => path.join(os.tmpdir(), fs.realpathSync(dir).replace(/[^a-zA-Z0-9]/g, "-"), "s.jsonl");
+// 启动目录取完整长名:Windows 的临时目录可能是 8.3 短名,Git 记下的 worktree 路径是长名
+const transcriptFrom = (dir) => path.join(os.tmpdir(), fs.realpathSync.native(dir).replace(/[^a-zA-Z0-9]/g, "-"), "s.jsonl");
+// 脚本报告的 worktree 路径照 Git 的写法(Windows 上是 /),比较前统一成本机写法
+const native = (p) => (p ? path.resolve(p) : p);
 const hookFrom = (startDir, cwd) => { const out = run(process.execPath, [HOOK], cwd, 0, JSON.stringify({ cwd, transcript_path: transcriptFrom(startDir) })); return out ? JSON.parse(out) : null; };
 const compactFrom = (startDir, cwd) => { const out = run(process.execPath, [COMPACT], cwd, 0, JSON.stringify({ cwd, source: "compact", transcript_path: transcriptFrom(startDir) })); return out ? JSON.parse(out).hookSpecificOutput.additionalContext : null; };
 // Claude Code 给了项目目录、会话记录又对不上哪个 worktree 时按项目目录找仓库,cwd 只是会话的 shell 停在哪里
@@ -376,7 +379,7 @@ try {
   landAll(z, "并入 Z");
   git(z, "switch", "-q", "--detach");
   const cz = task(repo, ["close", "task/z"]);
-  assert.equal(cz.worktree_removed, z);
+  assert.equal(native(cz.worktree_removed), z);
   assert.equal(cz.worktree_was_detached, true);
   assert.equal(fs.existsSync(z), false);
   const z2 = task(repo, ["start", "task/z2"]).worktree;
@@ -388,7 +391,7 @@ try {
   git(repo, "worktree", "add", "-q", "--detach", other, "task/z2");
   const cz2 = task(repo, ["close", "task/z2"]);
   assert.equal(cz2.worktree_removed, null, "两个都停在分支末端,分不清就不删");
-  assert.deepEqual(cz2.detached_worktrees_left.sort(), [z2, other].sort());
+  assert.deepEqual(cz2.detached_worktrees_left.map(native).sort(), [z2, other].sort());
   assert.equal(fs.existsSync(z2) && fs.existsSync(other), true);
   for (const w of [z2, other]) git(repo, "worktree", "remove", "--force", w);
 
@@ -402,7 +405,7 @@ try {
   assert.ok(ov.summary.some((l) => /已进主线还留着的分支 2 个:home、host\/done\(不再用时可用 task\.mjs close 收工\)/.test(l)), "摘要列出还留着的分支");
   for (const br of ["home", "host/done"]) assert.equal(task(repo, ["close", br]).worktree_removed, null, br);
   // 最后一个收工后,「<仓库名>.worktrees/」空了就一并删掉
-  assert.equal(task(repo, ["close", "task/last"]).worktree_removed, last);
+  assert.equal(native(task(repo, ["close", "task/last"]).worktree_removed), last);
   assert.equal(fs.existsSync(`${repo}.worktrees`), false, "不留空目录");
   assert.equal(node(repo, "scope.mjs", ["--overview"]).merged_branches, undefined, "没有时不给");
 
