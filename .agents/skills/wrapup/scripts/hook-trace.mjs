@@ -20,6 +20,7 @@ const host = () => (process.env.CLAUDE_PROJECT_DIR ? "claude" : "codex");
 // Codex 没有项目目录,用宿主传来的 cwd。Claude Code 的会话记录放在以启动目录命名的文件夹里(不是字母数字的字符都换成 -),
 // 与本仓库哪个 worktree 对得上就用哪个:桌面版自建 worktree 的会话,项目目录(CLAUDE_PROJECT_DIR)也指向主目录,只有启动目录在 worktree。
 // 对不上时用项目目录:不用 cwd,因为主线会话的 shell 可能正停在某个任务 worktree 里。
+// Windows 上 Git 给出的 worktree 路径是长名;会话从 8.3 短名路径(如 C:\Users\RUNNER~1\…)启动时认不出,同样退回项目目录。
 export const hookStartDir = (input) => {
   const projectDir = process.env.CLAUDE_PROJECT_DIR;
   if (!projectDir) return input.cwd || process.cwd();

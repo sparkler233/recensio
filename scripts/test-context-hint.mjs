@@ -103,8 +103,9 @@ try {
   assert.match(text(at("p2", wt, wt)), /在任务分支上,收尾就是做一次检查点。$/, "项目目录就是任务 worktree");
   assert.match(text(at("p3", repo, wt)), /要不要收尾由用户决定。$/, "cwd 落在别的 worktree:说不准在哪条分支上,不附分支那一句");
   // 会话记录放在以启动目录命名的文件夹里:桌面版自建 worktree 的会话,项目目录也指向主目录,按这个文件夹认出它属于任务 worktree
+  // 启动目录取完整长名:Windows 的临时目录可能是 8.3 短名(如 GitHub 机器上的 RUNNER~1),Git 记下的 worktree 路径是长名
   const logFrom = (dir) => {
-    const d = path.join(path.dirname(repo), fs.realpathSync(dir).replace(/[^a-zA-Z0-9]/g, "-"));
+    const d = path.join(path.dirname(repo), fs.realpathSync.native(dir).replace(/[^a-zA-Z0-9]/g, "-"));
     temps.push(d);
     fs.mkdirSync(d, { recursive: true });
     fs.copyFileSync(log, path.join(d, "s.jsonl"));
