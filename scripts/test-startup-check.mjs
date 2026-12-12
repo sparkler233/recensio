@@ -1,4 +1,4 @@
-// 一致性机制 version: 2026-12-03
+// 一致性机制 version: 2026-12-12
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -39,6 +39,14 @@ try {
  cfg=JSON.parse(fs.readFileSync(path.join(root,'.codex/hooks.json')));cfg.hooks.SessionStart[0].hooks[0].command='node /elsewhere/.agents/hooks/compact-reminder.mjs';put('.codex/hooks.json',JSON.stringify(cfg));assert(inspect().unchecked.some(i=>i.code==='custom_hook_path'));copy('.codex/hooks.json');
  put('.claude/settings.local.json',JSON.stringify({disableAllHooks:true}));assert(has(inspect('claude'),'hooks_disabled'));
  fs.unlinkSync(path.join(root,'.codex/hooks.json'));put('.codex/config.toml',"[[hooks.SessionStart.hooks]]\ncommand = 'custom'\n");assert(inspect().unchecked.some(i=>i.code==='toml_hooks_not_checked'));assert(!has(inspect(),'hook_config_missing'));
+ for (const text of ['# no hooks here\n','model = "demo" # hooks in hooks.json\n','description="hooks"\n']) {
+   put('.codex/config.toml',text);
+   assert(has(inspect(),'hook_config_missing'),'comments and strings cannot hide a missing hooks.json');
+ }
+ for (const text of ['["hooks"]\n', "hooks = {}\n", '[["hooks".SessionStart.hooks]]\n', '["\\u0068ooks"]\n']) {
+   put('.codex/config.toml',text);
+   assert(inspect().unchecked.some(i=>i.code==='toml_hooks_not_checked'),text);
+ }
  const unknown=inspect('unknown');assert(unknown.unchecked.some(i=>i.code==='host_unknown'));assert(!has(unknown,'invalid_json'));
  // 集成:新参数不丢 Git 概况或失败记录,缺检查器不让整个概览崩溃。
  copy('.codex/hooks.json');fs.unlinkSync(path.join(root,'.codex/config.toml'));

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 一致性机制 version: 2026-12-03
+// 一致性机制 version: 2026-12-12
 // hook 可观测性回归测试:失败留痕(输入解析不出、hook 内部异常、超过上限截断、自检通过后不再报告、scope.mjs --overview 的 hook_failures)
 // 与自检命令(本套件接线全部通过;hook 抛异常、脚本缺失、少接一项、接线文件坏掉时报失败;Codex 的 config.toml 内联接线;没有接线)。
 // 自检按当前平台运行:Windows 上 Codex 一侧经 commandWindows 与 PowerShell 适配器。
@@ -184,11 +184,10 @@ try {
   // Codex 用 config.toml 的内联接线(安装器在已有 [hooks] 时写这种)
   fs.rmSync(codexPath);
   const toml = ["model = \"x\"", ""];
-  for (const [event, name, win] of [["UserPromptSubmit", "parallel-notice", "run-hook.ps1') parallel-notice"], ["SessionStart", "compact-reminder", "run-hook.ps1') compact-reminder"]]) {
+  for (const [event, groups] of Object.entries(JSON.parse(codexText).hooks)) {
+    const { command, commandWindows, timeout } = groups[0].hooks[0];
     toml.push(`[[hooks.${event}]]`, "", `[[hooks.${event}.hooks]]`, 'type = "command"',
-      `command = 'node "$(git rev-parse --show-toplevel)/.agents/hooks/${name}.mjs"'`,
-      `command_windows = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path (git rev-parse --show-toplevel) '.agents/hooks/${win}"`,
-      "timeout = 10", "");
+      `command = '${command}'`, `command_windows = ${JSON.stringify(commandWindows)}`, `timeout = ${timeout}`, "");
   }
   fs.writeFileSync(path.join(p, ".codex/config.toml"), toml.join("\n"));
   report = selfcheck(p, 0);
@@ -204,6 +203,18 @@ try {
   assert.match(text, /没有找到机制的 hook 接线/);
   assert.match(run(process.execPath, [path.join(p, ".agents/hooks/selfcheck.mjs"), "--help"], p).stdout, /用法:node \.agents\/hooks\/selfcheck\.mjs/);
   assert.doesNotMatch(fs.readFileSync(path.join(kitRoot, ".agents/hooks/selfcheck.mjs"), "utf8"), /决策 ?\d/, "分发文件不写套件仓库的决策编号");
+
+
+  // 文件路径中的 $& 不是 replace 的替换变量，设置文件允许 PowerShell 的 UTF-8 BOM。
+  const special = project();
+  const unusual = path.join(special, "temp-$&-测试 [x]");
+  fs.mkdirSync(unusual);
+  const specialSettings = path.join(special, ".claude", "settings.json");
+  fs.writeFileSync(specialSettings, "\uFEFF" + fs.readFileSync(specialSettings, "utf8"));
+  const specialEnv = { ...env, TMPDIR: unusual, TMP: unusual, TEMP: unusual };
+  const outcome = run(process.execPath, [path.join(special, ".agents/hooks/selfcheck.mjs"), "--json"], special, { env: specialEnv, expected: null });
+  assert.equal(outcome.status, 0, outcome.stdout + outcome.stderr);
+  assert.equal(JSON.parse(outcome.stdout).results.filter((x) => x.status === "ok").length, 5);
 
   process.stdout.write("hook observability: all checks passed\n");
 } finally {

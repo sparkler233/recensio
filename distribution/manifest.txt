@@ -1,5 +1,5 @@
 # Recensio clean distribution whitelist.
-# 一致性机制 version: 2026-12-03
+# 一致性机制 version: 2026-12-12
 # One tracked file per line. Directories and glob patterns are intentionally forbidden.
 .agents/skills/catchup/SKILL.md
 .agents/skills/catchup/agents/openai.yaml
@@ -36,8 +36,12 @@ COMPATIBILITY.zh-CN.md
 docs/example-session.md
 skills/project-consistency-installer/SKILL.md
 skills/project-consistency-installer/agents/openai.yaml
+skills/project-consistency-installer/references/migration.md
 skills/project-consistency-installer/scripts/fetch-kit.ps1
 skills/project-consistency-installer/scripts/fetch-kit.sh
+skills/project-consistency-installer/scripts/install.mjs
+skills/project-consistency-installer/scripts/install-plan.mjs
+skills/project-consistency-installer/scripts/known-files.json
 templates/AGENTS.md
 templates/PROJECT.md
 templates/一致性机制/文件联动目录.md

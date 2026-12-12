@@ -1,4 +1,4 @@
-# 一致性机制 version: 2026-12-03
+# 一致性机制 version: 2026-12-12
 # Thin Windows adapter for the kit's cross-platform Node hooks: locates .agents/hooks/<Hook>.mjs and forwards stdin.
 # Used by Codex commandWindows for the per-turn notice and the post-compaction reminder.
 [CmdletBinding()]
@@ -39,13 +39,16 @@ try {
     # Read git's exit code at once and without a pipeline: stopping a pipeline early (Select-Object -First 1) can
     # leave $LASTEXITCODE unset, and under 'Stop' Windows PowerShell 5.1 turns any stderr from git into an error.
     $ErrorActionPreference = 'Continue'
-    $repoRoot = @(& git rev-parse --show-toplevel 2>$null)
+    # A literal bracket in the startup path can reset Windows PowerShell 5.1's working
+    # directory. The adapter itself is inside the selected worktree.
+    $repoRoot = @(& git -C $PSScriptRoot rev-parse --show-toplevel 2>$null)
     $gitExit = $LASTEXITCODE
     $ErrorActionPreference = 'Stop'
     if ($gitExit -ne 0 -or $repoRoot.Count -eq 0 -or [string]::IsNullOrWhiteSpace($repoRoot[0])) {
         exit 0
     }
     $script:repoTop = $repoRoot[0].Trim()
+    Set-Location -LiteralPath $script:repoTop
 
     $target = Join-Path $script:repoTop ".agents\hooks\$Hook.mjs"
     if (-not (Test-Path -LiteralPath $target -PathType Leaf)) {

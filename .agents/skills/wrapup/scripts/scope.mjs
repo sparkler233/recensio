@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 一致性机制 version: 2026-12-03
+// 一致性机制 version: 2026-12-12
 // 一次输出 catchup / wrapup 需要的 Git 范围,JSON 格式,模型直接取值,不再抄写哈希。开头的 summary 是几行人读的摘要,细节在后面的字段。
 // 用法:node scope.mjs            → 基线、基线后提交、改动清单、工作区(含未跟踪文件摘要;三类条目都有 status,未跟踪为 ?)、
 //                                   本 worktree「待提交」里的决策(pending_decisions)
@@ -274,7 +274,9 @@ function proseLines(s) {
 // only_added_this_time:本次(基线之后)只加了行、没删也没改
 const GROWTH = [{ file: "PROJECT.md", section: "总体状态" }, { file: "AGENTS.md" }], GROWTH_MIN = 3000, GROWTH_LOOKBACK = 60, TRIMMED = 0.9;
 function sectionText(s, name) {
-  if (s === null || !name) return s;
+  if (s === null) return null;
+  s = s.replace(/\r\n/g, "\n");
+  if (!name) return s;
   const rows = s.split("\n"), level = (l) => (l.match(/^(#{1,6})\s/) || [, ""])[1].length;
   const start = rows.findIndex((l) => level(l) >= 2 && l.includes(name));
   if (start < 0) return null;
@@ -353,12 +355,20 @@ function linkageInfo(out) {
   try { text = readFileSync(path.join(root, LINKAGE), "utf8"); } catch {}
   const l = parseLinkage(text, LINKAGE);
   if (!l.recognized) return l;
+  const w = out.worktree;
+  // 概览和展示仍折叠目录。仅收尾匹配时由 Git 枚举未忽略的实际路径，不读取目录内的正文。
+  const expand = w.untracked_truncated || w.untracked.some((item) => item.directory);
+  const extra = expand ? git(["ls-files", "--others", "--exclude-standard", "-z"]) : "";
   const files = [...new Set([
-    ...(out.committed_since_base || []).map((x) => x.path),
-    ...out.worktree.staged.map((x) => x.path), ...out.worktree.unstaged.map((x) => x.path),
-    ...out.worktree.untracked.map((x) => x.path),
+    ...[...(out.committed_since_base || []), ...w.staged, ...w.unstaged].flatMap(({path, from}) => from ? [path, from] : [path]),
+    ...w.untracked.map((x) => x.path), ...fields(extra).filter(Boolean),
   ])];
-  return { rules_hit: ruleHits(l, files), rules_not_checked: notChecked(l, files) };
+  const hits = ruleHits(l, files);
+  if (extra === null) {
+    const marked = new Set(hits.map((h) => h.rule));
+    return { rules_hit: hits, rules_not_checked: l.rules.map((r) => r.rule).filter((rule) => !marked.has(rule)), untracked_incomplete: true };
+  }
+  return { rules_hit: hits, rules_not_checked: notChecked(l, files, hits) };
 }
 
 // 几行人读的摘要,放在输出开头;细节以后面的字段为准

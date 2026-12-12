@@ -1,4 +1,4 @@
-// 一致性机制 version: 2026-12-03
+// 一致性机制 version: 2026-12-12
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';

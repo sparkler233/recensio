@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 一致性机制 version: 2026-12-03
+// 一致性机制 version: 2026-12-12
 // 并行生命周期回归测试(决策 107–110):开工 → 工作 → 谁合并谁负责(land:自动检查点 → 同步 → 合并版 wrapup → 快进主线、推进 synced)
 // → 收工;以及每轮提示只在相关时出现、合并冲突在本分支解决、快进失败后重试(不相关时跳过重新检查、相关时要求重新检查)、
 // 「最近决策」冲突由脚本重新生成、主线目录不干净时拒绝、主线没检出时直接更新引用、合并后继续工作与新分支不沿用别人的任务名。
@@ -408,6 +408,29 @@ try {
   assert.equal(native(task(repo, ["close", "task/last"]).worktree_removed), last);
   assert.equal(fs.existsSync(`${repo}.worktrees`), false, "不留空目录");
   assert.equal(node(repo, "scope.mjs", ["--overview"]).merged_branches, undefined, "没有时不给");
+
+
+  // 默认 CRLF 检出下，待提交的变化不算正文交集；自动解索引冲突后仍保留 CRLF。
+  const win = fs.mkdtempSync(path.join(os.tmpdir(), "pck-eol-"));
+  temps.push(win, win + ".worktrees");
+  run("git", ["init", "-q", "-b", "main", win]);
+  for (const [k,v] of [["user.name","Fixture"],["user.email","fixture@example.invalid"],["core.autocrlf","true"],["projectConsistency.canonicalBranch","main"]]) git(win,"config",k,v);
+  const cr = (text) => text.replace(/\r?\n/g,"\r\n");
+  write(win,"PROJECT.md",cr(project([])));
+  git(win,"add","PROJECT.md"); git(win,"commit","-qm","base"); git(win,"update-ref","refs/pck/synced","HEAD");
+  const side=task(win,["start","task/crlf"]).worktree;
+  write(win,"PROJECT.md",cr(project([]).replace("状态:进行中","状态:主线有新进展").replace("旧决策(决策 1)","主线标题(决策 2)")));
+  git(win,"commit","-qam","主线正文与索引");
+  write(side,"PROJECT.md",cr(project(["- 2026-09-29 · 决策 4:分支草稿"])));
+  assert.equal(hook(side),null,"只改待提交，CRLF 不应造成正文交集");
+  write(side,"PROJECT.md",cr(project([]).replace("旧决策(决策 1)","分支标题(决策 3)")));
+  git(side,"commit","-qam","分支索引");
+  const synchronized=task(side,["sync"]);
+  assert.equal(synchronized.status,"synced",JSON.stringify(synchronized));
+  assert.deepEqual(synchronized.auto_resolved,["PROJECT.md「最近决策」"]);
+  const mergedText=read(side,"PROJECT.md");
+  assert.doesNotMatch(mergedText,/(?<!\r)\n|<<<<<<<|=======|>>>>>>>/);
+  assert(mergedText.includes("主线标题") && mergedText.includes("分支标题") && mergedText.includes("主线有新进展"));
 
   console.log("并行生命周期测试通过");
 } finally {

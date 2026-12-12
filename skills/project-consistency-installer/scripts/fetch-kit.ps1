@@ -1,4 +1,4 @@
-# 一致性机制 version: 2026-12-03
+# 一致性机制 version: 2026-12-12
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [string]$Release,
@@ -57,41 +57,58 @@ if (-not (Test-Path -LiteralPath $shellScript -PathType Leaf)) {
 }
 $shellScriptBash = Convert-ToGitBashPath $shellScript
 
-if ($Help) {
-    & $bash $shellScriptBash --help
-    exit $LASTEXITCODE
-}
+# Git Bash returns UTF-8. PowerShell 5.1 may otherwise decode non-ASCII paths as CP936.
+$previousConsoleOutput = [Console]::OutputEncoding
+$previousOutput = $OutputEncoding
+try {
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    [Console]::OutputEncoding = $utf8
+    $OutputEncoding = $utf8
+    if ($Help) {
+        & $bash $shellScriptBash --help
+        exit $LASTEXITCODE
+    }
 
-$arguments = @()
-if ($Release) {
-    $arguments += @("--release", $Release)
-}
-if ($CacheDir) {
-    $arguments += @("--cache-dir", (Convert-ToGitBashPath $CacheDir))
-}
-if ($Offline) {
-    $arguments += "--offline"
-}
-if ($VerifyDir) {
-    $arguments += @("--verify-dir", (Convert-ToGitBashPath $VerifyDir))
-}
+    $arguments = @()
+    if ($Release) {
+        $arguments += @("--release", $Release)
+    }
+    if ($CacheDir) {
+        $arguments += @("--cache-dir", (Convert-ToGitBashPath $CacheDir))
+    }
+    if ($Offline) {
+        $arguments += "--offline"
+    }
+    if ($VerifyDir) {
+        $arguments += @("--verify-dir", (Convert-ToGitBashPath $VerifyDir))
+    }
 
-$stdout = @(& $bash $shellScriptBash @arguments)
-$exitCode = $LASTEXITCODE
-if ($exitCode -ne 0) {
-    $stdout | ForEach-Object { Write-Output $_ }
-    exit $exitCode
-}
-if ($stdout.Count -eq 0) {
-    Fail "fetch-kit.sh returned no verified distribution path"
-}
+    $stdout = @(& $bash $shellScriptBash @arguments)
+    $exitCode = $LASTEXITCODE
+    if ($exitCode -ne 0) {
+        $stdout | ForEach-Object { Write-Output $_ }
+        exit $exitCode
+    }
+    if ($stdout.Count -eq 0) {
+        Fail "fetch-kit.sh returned no verified distribution path"
+    }
 
-for ($index = 0; $index -lt $stdout.Count - 1; $index++) {
-    Write-Output $stdout[$index]
+    for ($index = 0; $index -lt $stdout.Count - 1; $index++) {
+        Write-Output $stdout[$index]
+    }
+    $verifiedBashPath = [string]$stdout[-1]
+    # Windows PowerShell 5.1 can strip the double quotes inside bash -lc.
+    # Pass the verified path as a single argument to Git's cygpath instead.
+    $cygpath = Join-Path $gitRoot 'usr\bin\cygpath.exe'
+    if (-not (Test-Path -LiteralPath $cygpath -PathType Leaf)) {
+        Fail "cygpath.exe was not found next to Git for Windows"
+    }
+    $verifiedWindowsPath = & $cygpath -w -- $verifiedBashPath
+    if ($LASTEXITCODE -ne 0 -or -not $verifiedWindowsPath) {
+        Fail "could not convert the verified distribution path for Windows"
+    }
+    Write-Output $verifiedWindowsPath
+} finally {
+    [Console]::OutputEncoding = $previousConsoleOutput
+    $OutputEncoding = $previousOutput
 }
-$verifiedBashPath = [string]$stdout[-1]
-$verifiedWindowsPath = @(& $bash -lc 'cygpath -w -- "$1"' -- $verifiedBashPath) | Select-Object -Last 1
-if ($LASTEXITCODE -ne 0 -or -not $verifiedWindowsPath) {
-    Fail "could not convert the verified distribution path for Windows"
-}
-Write-Output $verifiedWindowsPath

@@ -54,6 +54,8 @@ You need Git and Node.js (on Windows, Git for Windows).
 
 The installer downloads the latest release and checks its checksums and source before using it. It then shows you a plan and changes nothing until you agree. Your README is left alone, and existing `PROJECT.md` and `AGENTS.md` content is merged rather than overwritten. Step-by-step setup is in [初始化新项目.md](初始化新项目.md) (Chinese).
 
+With the 2.2.0 installer, give the agent project paths and ask it to compare them with a verified release. This read-only check detects changes in files and hook settings even when version numbers match. The installer applies an approved plan to one project at a time and flags unfamiliar edits for review. It can generate minimal project files for an empty folder.
+
 **Installed the installer before 2.0.1?** Rerun the install command first: older installers reject newer releases. Projects on 2.0.0 then upgrade through the installer as usual. Projects from v1.3.0 or a 2.0 preview are not upgraded by the installer; the [changelog](CHANGELOG.md) (Chinese) lists what to change by hand.
 
 ## What it adds to your project
@@ -76,7 +78,7 @@ Several sessions can work on one project at once, each on its own branch and wor
 
 ## Limits
 
-- wrapup commits locally and never pushes. On the main branch it asks before changing files or committing; on a task branch it saves a checkpoint without asking.
+- wrapup commits locally and never pushes. On the main branch it asks when a decision needs your input. On a task branch it saves a checkpoint.
 - catchup can only recover what was saved in the repository.
 - Whether a decision gets written down still depends on the model noticing it. Check the record for the decisions that matter.
 - Two sessions working in the same worktree at the same time is not supported.

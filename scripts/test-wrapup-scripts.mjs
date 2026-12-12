@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 一致性机制 version: 2026-12-03
+// 一致性机制 version: 2026-12-12
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -465,6 +465,121 @@ try {
   assert.equal(json(gr, scope).hints.growth.find((x) => x.file === "PROJECT.md").only_added_this_time, false);
   fs.writeFileSync(path.join(gr, "PROJECT.md"), withStatus(statusRows(0, 20)));
   assert.equal((json(gr, scope).hints.growth || []).length, 0, "本次在变小时不给");
+
+
+  // 提交被钩子拒绝：精确保留已部分暂存的 PROJECT、其他文件和待提交原文，从子目录也可重试。
+  const retry = createRepo([]);
+  const pf = path.join(retry, "PROJECT.md");
+  const hdir = path.join(retry, ".git", "accept-hooks");
+  fs.mkdirSync(hdir);
+  const hfile = path.join(hdir, "pre-commit");
+  fs.writeFileSync(hfile, "#!/bin/sh\nexit 1\n", {mode:0o755});
+  git(retry, "config", "core.hooksPath", hdir);
+  fs.mkdirSync(path.join(retry, "docs"));
+  fs.writeFileSync(path.join(retry,"docs","a.md"), "先暂存");
+  fs.writeFileSync(pf, "# 部分暂存\n" + project([], []));
+  git(retry, "add", "PROJECT.md", "docs/a.md");
+  fs.appendFileSync(path.join(retry,"docs","a.md"), "再编辑");
+  setPending(retry, [entry(1, "重试", ["  - 理由:唯一的原因不能丢。"])]);
+  const previousText = fs.readFileSync(pf), previousIndex = git(retry, "ls-files", "--stage");
+  const tryCommit = ["apply", "--commit", "--title", "提交重试"];
+  const failed = json(retry, decisions, tryCommit, 1);
+  assert.equal(failed.committed, false);
+  assert.equal(failed.project_restored, true, JSON.stringify(failed));
+  assert.deepEqual(fs.readFileSync(pf), previousText);
+  assert.equal(git(retry,"ls-files","--stage"), previousIndex);
+  assert.equal(fs.readFileSync(path.join(retry,"docs","a.md"),"utf8"), "先暂存再编辑");
+  assert.match(fs.readFileSync(failed.message_file, "utf8"), /唯一的原因不能丢/);
+  fs.unlinkSync(hfile);
+  const saved = json(path.join(retry,"docs"),decisions,tryCommit);
+  assert.equal(saved.check.ok,true);
+  assert.deepEqual(saved.check.checked_numbers,[1]);
+  assert.match(git(retry,"log","-1","--format=%B"),/唯一的原因不能丢。\n\nDecision: 1/);
+  assert.equal(git(retry,"show","HEAD:docs/a.md"),"先暂存");
+  assert.equal(git(retry,"rev-parse","refs/pck/synced"),git(retry,"rev-parse","HEAD~1"));
+  // 拒绝时钩子另有修改，不得回滚覆盖，也不得因重试覆盖仅存的说明。
+  setPending(retry,[entry(2,"保留编辑",["  - 理由:第二份唯一原文。"])]);
+  fs.writeFileSync(hfile,"#!/bin/sh\necho extra >> PROJECT.md\nexit 1\n",{mode:0o755});
+  const edited = json(retry,decisions,tryCommit,1);
+  assert.equal(edited.project_restored,false);
+  assert.match(fs.readFileSync(pf,"utf8"),/extra/);
+  fs.unlinkSync(hfile);
+  const protectedMsg = fs.readFileSync(edited.message_file,"utf8");
+  assert.match(protectedMsg,/第二份唯一原文/);
+  assert.equal(json(retry,decisions,tryCommit,1).error,"unfinished_migration");
+  assert.equal(fs.readFileSync(edited.message_file,"utf8"),protectedMsg);
+
+  // 完整回滚后，修改编号、修正 lint 或撤回决策都是合法操作；不需要手工清除脚本状态。
+  const revise = createRepo([]);
+  const lock = path.join(revise, ".git", "index.lock");
+  const afterRollbackState = path.join(revise, ".git", "pck-decision-state.json");
+  setPending(revise,[entry(4,"准备改号")]);
+  fs.writeFileSync(lock,"模拟其他进程占用索引");
+  const addFailed = json(revise,decisions,tryCommit,1);
+  assert.equal(addFailed.project_restored,true,JSON.stringify(addFailed));
+  assert.equal(fs.readFileSync(lock,"utf8"),"模拟其他进程占用索引");
+  fs.unlinkSync(lock);
+  assert.equal(JSON.parse(fs.readFileSync(afterRollbackState,"utf8")).prepared,undefined);
+  setPending(revise,[entry(5,"已改号")]);
+  const renumbered = json(revise,decisions,tryCommit);
+  assert.deepEqual(renumbered.check.checked_numbers,[5]);
+  assert.match(git(revise,"log","-1","--format=%B"),/^Decision: 5$/m);
+  assert.doesNotMatch(git(revise,"log","-1","--format=%B"),/Decision: 4/);
+  const noPending = createRepo([]);
+  const noFile = path.join(noPending,"PROJECT.md");
+  const noHook = path.join(noPending,".git","reject");
+  fs.mkdirSync(noHook);
+  git(noPending,"config","core.hooksPath",noHook);
+  fs.writeFileSync(path.join(noHook,"pre-commit"),"#!/bin/sh\nexit 1\n",{mode:0o755});
+  const noFailure = json(noPending,decisions,tryCommit,1);
+  assert.equal(noFailure.project_restored,true,JSON.stringify(noFailure));
+  fs.unlinkSync(path.join(noHook,"pre-commit"));
+  fs.writeFileSync(noFile,"# 修正格式\n"+fs.readFileSync(noFile,"utf8"));
+  git(noPending,"add","PROJECT.md");
+  assert.equal(json(noPending,decisions,tryCommit).committed,true);
+
+  // 同一提交上 apply 写完说明但尚未提交，不应允许下一次空迁出覆盖说明。
+  const interrupted = createRepo([]);
+  setPending(interrupted,[entry(1,"中断后原文")]);
+  const partial = json(interrupted,decisions,["apply","--title","先准备"]);
+  assert.equal(json(interrupted,decisions,tryCommit,1).error,"unfinished_migration");
+  assert.match(fs.readFileSync(partial.message_file,"utf8"),/中断后原文/);
+  // 兼容历史上没有日期的决策正文。
+  const legacy = createRepo([]);
+  git(legacy,"commit","--allow-empty","-qm","旧记录","-m","决策 7 ·  · 兼容旧标题\n\nDecision: 7");
+  assert.equal(json(legacy,decisions,["regen"]).regenerated,true);
+  assert.match(fs.readFileSync(path.join(legacy,"PROJECT.md"),"utf8"),/兼容旧标题\(决策 7\)/);
+
+  // 未跟踪目录在概览层保持折叠；匹配层要看到里面的真实文件，不能把被忽略的素材带入。
+  const links = createRepo([]);
+  const linkDir = path.join(links,"一致性机制");
+  fs.mkdirSync(linkDir);
+  const rule = (name,trigger) => ["### "+name,"","**触发**:"+trigger+" 变化。","**动作**:核对文档。",""].join("\n");
+  fs.writeFileSync(path.join(linkDir,"文件联动目录.md"),[
+    "# 测试",rule("通配","`chapters/*.md`"),rule("精确","`chapters/新章.md`"),
+    rule("忽略项","`chapters/ignored.md`"),rule("点文件","`docs/spec.md` 或 `.gitignore`"),
+    rule("无扩展名","`a.md` 或 `Makefile`"),rule("许可","`LICENSE`"),
+    rule("歧义","`a.md` 或 `v*`")].join("\n"));
+  fs.mkdirSync(path.join(links,"chapters"));
+  for (const f of ["chapters/新章.md","chapters/ignored.md","Makefile","LICENSE"]) fs.writeFileSync(path.join(links,f),"text");
+  fs.writeFileSync(path.join(links,".gitignore"),"chapters/ignored.md\n");
+  const preview = json(links,scope);
+  assert.deepEqual(preview.linkage.rules_hit.map(x=>x.rule),["通配","精确","点文件","无扩展名","许可"]);
+  assert.deepEqual(preview.linkage.rules_hit[0].files,["chapters/新章.md"]);
+  assert.deepEqual(preview.linkage.rules_not_checked,["歧义"]);
+  assert(preview.worktree.untracked.some(x=>x.path==="chapters/" && x.directory));
+  assert(!preview.worktree.untracked.some(x=>x.path==="chapters/新章.md"));
+
+  // Git blob 用 LF，磁盘用 CRLF。已收尾的大幅增长不能反复提醒。
+  const growthRepo=createRepo([]);
+  git(growthRepo,"config","core.autocrlf","true");
+  const ag=path.join(growthRepo,"AGENTS.md");
+  for(const n of [1,600]){
+    fs.writeFileSync(ag, "已有规则一行\r\n".repeat(n));
+    git(growthRepo,"add","AGENTS.md");git(growthRepo,"commit","-qm","规则 "+n);
+  }
+  git(growthRepo,"update-ref","refs/pck/synced","HEAD");
+  assert.equal(json(growthRepo,scope).hints?.growth,undefined);
 
   console.log("wrapup scripts tests passed");
 } finally {

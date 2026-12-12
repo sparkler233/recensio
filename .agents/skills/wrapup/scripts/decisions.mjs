@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 一致性机制 version: 2026-12-03
+// 一致性机制 version: 2026-12-12
 // 把 PROJECT.md「待提交」的决策迁入提交正文,并按 git 整段生成「最近决策」。只按位置读取,不要求特定写法。
 // 「最近决策」= 本次迁出的决策 + 当前分支历史中带 `Decision:` 的提交(取正文「决策 N · 日期 · 标题」行),
 // 跳过被 `Supersedes:` 推翻的,取最近 N 条;`Adjusts: 旧 by 新` 生成「(部分被决策 新 调整)」。
@@ -11,6 +11,7 @@
 //                                     没有要迁出的决策时不改 PROJECT,只写提交说明文件;
 //                                     加 --commit 时由脚本暂存它改动的 PROJECT.md、用该文件提交并核对(其余文件由调用方先暂存);
 //                                     --commit 必须带 --title,没有标题时拒绝执行、不做任何改动
+//                                     提交失败且现场未变时恢复 PROJECT 和原暂存状态，否则保留提交说明并阻止盲目重试
 //   node decisions.mjs check          提交后核对:「待提交」已清空、「最近决策」不超过上限、HEAD 正文含全部 Decision 行
 //   node decisions.mjs regen          只按 git 历史重新生成「最近决策」,「待提交」不动(task.mjs 同步后使用)
 // 非 canonical 分支上不迁出,不必先跑 plan:apply 不改 PROJECT,只写提交说明文件(标题、三行、说明段、trailer)并输出 branch_mode。
@@ -40,6 +41,7 @@
 //   --commit              apply 时直接提交并核对,模型不必处理提交说明文件的路径
 
 import process from "node:process";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -85,8 +87,9 @@ for (let i = 0; i < argv.length; i += 1) {
 opt.intro = opt.intro.replace(/\\n/g, "\n");
 for (const k of ["goal", "progress", "remaining"]) opt[k] = opt[k].replace(/\\n|\s*\n\s*/g, " ").trim();
 
+let root = process.cwd();
 function git(args) {
-  const r = spawnSync("git", args, { cwd: process.cwd(), encoding: "utf8", windowsHide: true });
+  const r = spawnSync("git", args, { cwd: root, encoding: "utf8", windowsHide: true });
   return { status: r.status, out: r.stdout || "", err: (r.stderr || "").trim() };
 }
 function run(args) {
@@ -94,7 +97,7 @@ function run(args) {
   return r.status === 0 ? r.out : null;
 }
 const emit = (v) => process.stdout.write(JSON.stringify(v) + "\n");
-const root = (run(["rev-parse", "--show-toplevel"]) || "").trim();
+root = (run(["rev-parse", "--show-toplevel"]) || "").trim();
 if (!root) { emit({ error: "not_a_git_repository" }); process.exit(1); }
 const gitDir = path.resolve(root, (run(["rev-parse", "--git-dir"]) || ".git").trim());
 const projectPath = path.join(root, "PROJECT.md");
@@ -228,7 +231,7 @@ function gitDecisions() {
   const out = run(["log", "HEAD", "-E", "--grep=^Decision: [0-9]+$", "--format=%x1e%B"]) || "";
   const entries = [], superseded = new Set(), adjusts = [];
   for (const body of out.split("\x1e").slice(1)) {
-    const blocks = [...body.matchAll(/^决策 (\d+) · (\d{4}-\d{2}-\d{2}) · (.+)$/gm)].map((m) => ({ number: Number(m[1]), date: m[2], title: m[3].trim() }));
+    const blocks = [...body.matchAll(/^决策 (\d+) · (\d{4}-\d{2}-\d{2})? · (.+)$/gm)].map((m) => ({ number: Number(m[1]), date: m[2] || "", title: m[3].trim() }));
     entries.push(...blocks.reverse());
     for (const m of body.matchAll(/^Supersedes:\s*(\d+)\s*$/gm)) superseded.add(Number(m[1]));
     for (const m of body.matchAll(/^Adjusts:\s*(\d+)\D+(\d+)\s*$/gm)) adjusts.push({ old: Number(m[1]), new: Number(m[2]) });
@@ -350,7 +353,7 @@ function compute(p, regen = false) {
 }
 
 // 只替换两个小节的内容,其余行原样保留;沿用文件原来的换行符;内容不变时不写文件
-function writeProject(p, r, keepPending = false) {
+function renderProject(p, r, keepPending = false) {
   const lines = p.lines.slice();
   const pendBlock = ["", "(暂无)", ""], recentBlock = ["", ...(r.recent.length ? r.recent : ["(暂无)"]), ""];
   const edits = [
@@ -358,7 +361,9 @@ function writeProject(p, r, keepPending = false) {
     { start: p.recent.start + 1, end: p.recent.end, block: recentBlock },
   ].sort((a, b) => b.start - a.start);
   for (const e of edits) lines.splice(e.start, e.end - e.start, ...e.block);
-  const text = lines.join(p.eol);
+  return lines.join(p.eol);
+}
+function writeProject(p, text) {
   if (text === p.text) return false;
   writeFileSync(projectPath, text);
   return true;
@@ -366,10 +371,11 @@ function writeProject(p, r, keepPending = false) {
 
 function checkResult() {
   const now = parse();
+  if (now.error) return { ok: false, problems: [now.error] };
   let state = { numbers: [], limit: opt.limit };
   try { state = JSON.parse(readFileSync(statePath, "utf8")); } catch {}
   const msg = run(["log", "-1", "--format=%B"]) || "";
-  const missing = state.numbers.filter((n) => !new RegExp(`^Decision: ${n}$`, "m").test(msg));
+  const missing = state.numbers.filter((n) => !new RegExp(`^Decision: ${n}$`, "m").test(msg) || !msg.includes(`决策 ${n} · `));
   const problems = [];
   if (now.pending.length && !state.branch_mode) problems.push(`「待提交」仍有 ${now.pending.length} 条`);
   if (now.recentLines.length > state.limit) problems.push(`「最近决策」${now.recentLines.length} 条,超过上限 ${state.limit}`);
@@ -377,15 +383,56 @@ function checkResult() {
   return { ok: problems.length === 0, recent_count: now.recentLines.length, checked_numbers: state.numbers, problems };
 }
 
-// --commit:暂存脚本改动的 PROJECT.md,用提交说明文件提交,再核对。
-// 合并模式下允许空提交:这个提交本身就是「依据哪个主线检查过」的记录(Land-Checked),改动可能都已在之前的检查点里
-function commitNow(projectChanged, allowEmpty = false) {
+// 提交失败时，只撤回脚本本次对 PROJECT 的写入。保留用户原有的部分暂存及其他路径。
+// 中断后的重试也先核对未交付的说明；不能用空的「待提交」覆盖仅存的决策原文。
+const digest = (text) => createHash("sha256").update(text).digest("hex");
+const headId = () => run(["rev-parse", "-q", "--verify", "HEAD"])?.trim() || null;
+const projectIndex = () => run(["ls-files", "--stage", "--", "PROJECT.md"]);
+function incompleteMigration(p) {
+  let prior;
+  try { prior = JSON.parse(readFileSync(statePath, "utf8")); }
+  catch (e) { return e.code === "ENOENT" ? null : "上次决策核对记录无法读取，先核对已保存的提交说明。"; }
+  const m = prior.prepared;
+  if (!m || m.head !== headId() || digest(p.text) === m.original) return null;
+  if (prior.numbers.length && prior.numbers.every((n) => p.pending.some((d) => d.number === n))) return null;
+  return "上次迁出的内容还没有提交。保留原提交说明，先核对 HEAD、暂存区与说明中的决策及旧索引，恢复缺失的待提交内容后再执行。";
+}
+
+function rollbackProject(before, staged, prepared) {
+  try {
+    if (before.head !== headId() || before.branch !== run(["symbolic-ref", "-q", "HEAD"]) ||
+        readFileSync(projectPath, "utf8") !== prepared || staged === null || projectIndex() !== staged) return false;
+    if (before.index !== staged) {
+      const entry = before.index.match(/^(\d+) ([0-9a-f]+) 0\tPROJECT\.md\n?$/);
+      if (before.index && !entry) return false;
+      const args = entry ? ["--add", "--cacheinfo", entry[1], entry[2], "PROJECT.md"] : ["--force-remove", "--", "PROJECT.md"];
+      if (git(["update-index", ...args]).status !== 0 || projectIndex() !== before.index) return false;
+    }
+    if (readFileSync(projectPath, "utf8") !== prepared) return false;
+    writeFileSync(projectPath, before.text);
+    return true;
+  } catch { return false; }
+}
+
+function commitNow(projectChanged, allowEmpty = false, before = null, prepared = null) {
+  let staged = before?.index;
+  const failed = (error) => {
+    const out = { committed: false, error };
+    if (before) {
+      out.project_restored = rollbackProject(before, staged, prepared);
+      out.next = out.project_restored
+        ? "已恢复 PROJECT.md 原文及其原暂存状态。先解决提交失败原因，再核对范围并重试。"
+        : "未自动回退。请保留提交说明，核对 HEAD、PROJECT.md 和暂存区，勿直接重试。";
+    }
+    return out;
+  };
   if (projectChanged) {
     const add = git(["add", "--", "PROJECT.md"]);
-    if (add.status !== 0) return { committed: false, error: add.err || "git add PROJECT.md failed" };
+    if (add.status !== 0) return failed(add.err || "git add PROJECT.md failed");
+    if (before) staged = projectIndex();
   }
   const c = git(["commit", "-q", ...(allowEmpty ? ["--allow-empty"] : []), "-F", messagePath]);
-  if (c.status !== 0) return { committed: false, error: c.err || (c.out || "").trim() || "git commit failed" };
+  if (c.status !== 0) return failed(c.err || (c.out || "").trim() || "git commit failed");
   return { committed: true, commit: (run(["rev-parse", "--short", "HEAD"]) || "").trim(), check: checkResult() };
 }
 
@@ -403,6 +450,11 @@ if (cmd === "plan" || cmd === "apply") {
   }
   const r = compute(p);
   if (cmd === "apply") {
+    const interrupted = incompleteMigration(p);
+    if (interrupted) {
+      emit({ applied: false, committed: false, error: "unfinished_migration", message_file: messagePath, problems: [interrupted] });
+      process.exit(1);
+    }
     if (r.problems.length) { emit({ applied: false, problems: r.problems, collisions: r.collisions, next: r.next }); process.exit(1); }
     if (mode && !opt.land) {
       writeFileSync(messagePath, [opt.title, block.lines.join("\n"), opt.intro, r.body].filter(Boolean).join("\n\n"));
@@ -413,13 +465,32 @@ if (cmd === "plan" || cmd === "apply") {
       process.exit(out.committed === false ? 1 : 0);
     }
     const title = withTag(opt.title, r.title_tag);
-    writeProject(p, r);
+    const prepared = renderProject(p, r);
+    const before = prepared === p.text ? null : { text: p.text, head: headId(), branch: run(["symbolic-ref", "-q", "HEAD"]), index: projectIndex() };
+    if (before && (before.index === null || / [123]\tPROJECT\.md/m.test(before.index))) {
+      emit({ applied: false, committed: false, error: "project_index_unavailable" }); process.exit(1);
+    }
+    const state = { numbers: r.pending.map((d) => d.number), limit: opt.limit };
+    if (before && (state.numbers.length || r.removed.some((item) => !item.full_text_in_git))) {
+      state.prepared = { head: before.head, original: digest(p.text) };
+    }
     writeFileSync(messagePath, [title, block.lines.join("\n"), opt.intro, r.body].filter(Boolean).join("\n\n"));
-    writeFileSync(statePath, JSON.stringify({ numbers: r.pending.map((d) => d.number), limit: opt.limit }));
+    writeFileSync(statePath, JSON.stringify(state));
+    writeProject(p, prepared);
     const after = parse();
     const out = { applied: true, ...(r.land_mode ? { land_mode: r.land_mode } : {}), message_file: messagePath, has_title: Boolean(opt.title), ...(title ? { title } : {}), pending_left: after.pending.length, recent_count: after.recentLines.length, limit: opt.limit, removed: r.removed.map((x) => x.line), added: r.added, title_tag: r.title_tag };
     if (r.land_mode && opt.commit) out.next = "提交后运行 node .agents/skills/wrapup/scripts/task.mjs land --finish";
-    if (opt.commit) Object.assign(out, commitNow(after.text !== p.text, Boolean(r.land_mode)));
+    if (opt.commit) {
+      Object.assign(out, commitNow(after.text !== p.text, Boolean(r.land_mode), before, prepared));
+      if (out.project_restored) {
+        Object.assign(out, { applied: false, pending_left: p.pending.length, recent_count: p.recentLines.length });
+        // 完整回退后，原文已重回 PROJECT。用户可以改号、撤回或修正文档，再做新的计划。
+        if (state.prepared) {
+          delete state.prepared;
+          writeFileSync(statePath, JSON.stringify(state));
+        }
+      }
+    }
     emit(out);
     if (out.committed === false) process.exit(1);
   } else {
@@ -436,7 +507,8 @@ if (cmd === "plan" || cmd === "apply") {
 } else if (cmd === "regen") {
   // 只按 git 历史重新生成「最近决策」:「待提交」里的决策还没迁出,不计入也不动
   const r = compute({ ...p, pending: [] }, true);
-  const changed = writeProject(p, r, true);
+  if (r.problems.length) { emit({ regenerated: false, problems: r.problems }); process.exit(1); }
+  const changed = writeProject(p, renderProject(p, r, true));
   emit({ regenerated: changed, recent_count: r.recent.length, problems: r.problems });
 } else {
   emit({ error: `unknown_command: ${cmd}` });

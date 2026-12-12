@@ -3,7 +3,7 @@ name: wrapup
 description: Reconcile project records and necessary linkage within the branch-safe Git scope, then commit locally and report. Use for wrapup, project record synchronization or a repository checkpoint, and when the user says 收尾 or 并进主线 (merge a parallel branch into the main line); add document restructuring only when explicitly requested.
 ---
 
-<!-- 一致性机制 version: 2026-12-03 -->
+<!-- 一致性机制 version: 2026-12-12 -->
 
 默认在已有结构内完成必要记录和联动，不例行整理全项目。用户明确要求文档整理时，才读取 [文档整理细则](references/document-maintenance.md)，按其中的目的与范围提出整理计划，经用户确认后复用本流程执行与提交；有日常工作要收尾时，先完成日常提交，再整理并单独提交。没有要求整理时，看到可以整理的地方只在报告末尾提出(见第 5 节)，不扩大本次维护范围。
 
@@ -72,7 +72,7 @@ node .agents/skills/wrapup/scripts/decisions.mjs plan
 node .agents/skills/wrapup/scripts/decisions.mjs apply --commit --title "<标题>" [其他选项]
 ```
 
-输出中 `committed` 为 false 时提交失败，立即停止后续 Git 动作；`check.ok` 为 false 时，列入“必要但未完成”。
+输出中 `committed` 为 false 时提交失败，立即停止后续 Git 动作。脚本报告 `project_restored: true` 时，本次对 PROJECT 的修改和暂存已恢复，先核对现场并解决失败原因，再用完整参数重试。若未自动恢复或遇到 `unfinished_migration`，保留 `message_file` 指向的提交说明，先核对 HEAD、暂存区、项目入口和其中尚未迁出的决策原文。无法确认时不要重跑、覆盖说明或推进 synced。提交成功后 `check.ok` 为 false 时，列入“必要但未完成”。
 
 以下条件全部满足才推进 synced，否则只提交、不推进(必要维护失败时，经用户明确同意可以先提交部分成果)：
 

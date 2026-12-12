@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 一致性机制 version: 2026-12-03
+# 一致性机制 version: 2026-12-12
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -76,24 +76,28 @@ git -C "$source_root" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
 kit_version=$(tr -d '\r\n' < "$version_file")
 [[ "$kit_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] \
   || fail "kit version is not valid SemVer: $kit_version"
-installer_version=$(sed -n 's/^  version: "\([^"]*\)"$/\1/p' "$installer_skill")
+# 只在读取标记时去掉 CRLF 中的 CR，不改变分发内容或文件校验值。
+installer_version=$(sed -n -e $'s/\r$//' -e 's/^  version: "\([^"]*\)"$/\1/p' "$installer_skill")
 [ -n "$installer_version" ] || fail "installer skill metadata.version is missing"
 [ "$installer_version" = "$kit_version" ] \
   || fail "installer version $installer_version does not match kit version $kit_version"
-mechanism_revision=$(sed -n 's/^<!-- 一致性机制 version: \([0-9][0-9-]*\) -->$/\1/p' "$revision_doc")
+mechanism_revision=$(sed -n -e $'s/\r$//' -e 's/^<!-- 一致性机制 version: \([0-9][0-9-]*\) -->$/\1/p' "$revision_doc")
 [[ "$mechanism_revision" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] \
   || fail "mechanism revision is missing or invalid"
 revision_values=$(
   {
     # 实验证据、已转正的候选快照与试用记录保持原样,不参与修订日期一致性检查
     git -C "$source_root" grep -hE '^(<!-- |# |// )一致性机制 version: [0-9]{4}-[0-9]{2}-[0-9]{2}' -- . ':!docs/experiments' ':!docs/core-upgrade-candidate' ':!docs/parallel-candidate' ':(exclude,glob)docs/*-trial/**'
-    grep -hE '^<!-- 一致性机制:接入 begin \(version: [0-9]{4}-[0-9]{2}-[0-9]{2}\) -->$' \
-      "$source_root/AGENTS.md" "$source_root/templates/AGENTS.md"
   } | sed -E 's/.*version: ([0-9]{4}-[0-9]{2}-[0-9]{2}).*/\1/' | LC_ALL=C sort -u
 )
 [ "$revision_values" = "$mechanism_revision" ] \
   || fail "mechanism revision markers are inconsistent: $revision_values"
-grep -Fqx "## v$kit_version — $mechanism_revision" "$source_root/CHANGELOG.md" \
+access_marker="<!-- 一致性机制:接入 begin (version: $mechanism_revision) -->"
+for file in "$source_root/AGENTS.md" "$source_root/templates/AGENTS.md"; do
+  grep -Fqx -e "$access_marker" -e "$access_marker"$'\r' "$file" || fail "access revision mismatch: $file"
+done
+heading="## v$kit_version — $mechanism_revision"
+grep -Fqx -e "$heading" -e "$heading"$'\r' "$source_root/CHANGELOG.md" \
   || fail "CHANGELOG is missing current version heading: v$kit_version — $mechanism_revision"
 
 source_commit=$(git -C "$source_root" rev-parse HEAD)

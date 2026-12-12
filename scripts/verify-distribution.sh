@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 一致性机制 version: 2026-12-03
+# 一致性机制 version: 2026-12-12
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -142,9 +142,9 @@ source_version=$(tr -d '\r\n' < "$source_version_file")
 packaged_version=$(tr -d '\r\n' < "$kit_dir/一致性机制/VERSION")
 [ "$kit_version" = "$source_version" ] || fail "metadata kit version differs from source VERSION"
 [ "$kit_version" = "$packaged_version" ] || fail "metadata kit version differs from packaged VERSION"
-installer_version=$(sed -n 's/^  version: "\([^"]*\)"$/\1/p' "$kit_dir/skills/project-consistency-installer/SKILL.md")
+installer_version=$(sed -n -e $'s/\r$//' -e 's/^  version: "\([^"]*\)"$/\1/p' "$kit_dir/skills/project-consistency-installer/SKILL.md")
 [ "$installer_version" = "$kit_version" ] || fail "installer version differs from kit version"
-packaged_revision=$(sed -n 's/^<!-- 一致性机制 version: \([0-9][0-9-]*\) -->$/\1/p' "$kit_dir/一致性机制/运行规则.md")
+packaged_revision=$(sed -n -e $'s/\r$//' -e 's/^<!-- 一致性机制 version: \([0-9][0-9-]*\) -->$/\1/p' "$kit_dir/一致性机制/运行规则.md")
 [ "$mechanism_revision" = "$packaged_revision" ] || fail "metadata mechanism revision differs from packaged files"
 if [[ "$source_ref" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
   [ "$source_ref" = "v$kit_version" ] || fail "release tag does not match kit version"

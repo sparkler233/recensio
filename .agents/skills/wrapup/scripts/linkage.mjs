@@ -1,4 +1,4 @@
-// 一致性机制 version: 2026-12-03
+// 一致性机制 version: 2026-12-12
 // 联动目录的路径匹配,供 scope.mjs 与并行提示 hook 共用:读出每条规则「触发」段中像路径的内容,与改动文件比较。
 // 不解析附加条件,不判断规则是否成立;脚本判断不全的规则列入 rules_not_checked,由模型自行判断:
 // 触发里没有可比的路径,或者除路径外还有文字条件(如「或新增顶层目录」)而按路径没有命中。
@@ -22,15 +22,21 @@ function triggerText(block) {
   return out.join("\n");
 }
 
-// 像路径的才拿来比较:含 `/`,或形如「名字.扩展名」;可带 * ? ** 通配;`.docx`、`v*`、带空格的命令这类不算
+// 反引号里的点文件和无扩展名文件也可精确命中。分不清是文件还是术语时保留人工核对。
 function pathsOf(trigger) {
   return [...trigger.matchAll(/`([^`]+)`/g)].map((m) => m[1].trim().replace(/\\/g, "/"))
-    .filter((t) => t && !/\s/.test(t) && (t.includes("/") || /^[^.][^/]*\.[A-Za-z0-9*?]+$/.test(t)));
+    .filter((t) => t && !/\s/.test(t) && (t.includes("/") || /^[^.][^/]*\.[A-Za-z0-9*?]+$/.test(t)
+      || /^\.?[\w-]+(?:\.[\w-]+)*$/.test(t)));
 }
 
 // 按「、,;或 以及」切成分句:带路径的分句是对该路径的限定(如「`a.md` 中的资格变化」),不算;
 // 不带路径、去掉泛指的词后仍有文字的分句是另一个触发条件(如「或新增顶层目录」)
 function hasTextCondition(trigger) {
+  // 例如 `a.md` 或 `.pdf`、`v*`。第二项可能是扩展名或条件，不能当作完全检查过。
+  for (const [raw, token] of trigger.matchAll(/`([^`]+)`/g)) {
+    if (!pathsOf(raw).length || (/^\.?[\w-]+$/.test(token) &&
+        !/^(?:\.(?:gitignore|gitattributes|gitmodules|editorconfig|npmrc|env)|Makefile|LICENSE|Dockerfile|README|COPYING)$/.test(token))) return true;
+  }
   const clauses = trigger.replace(/\*\*[^*]*\*\*/g, " ").split(/[、,，;；。\n]|或者|以及|或/);
   return clauses.some((c) => {
     if (pathsOf(c).length) return false;
@@ -57,24 +63,32 @@ export function parseLinkage(text, source) {
 const globRe = (p) => new RegExp("^" + p.replace(/[.+^${}()|[\]\\]/g, "\\$&")
   .replace(/\*\*\//g, "\u0001").replace(/\*\*/g, "\u0002").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]")
   .replace(/\u0001/g, "(?:.*/)?").replace(/\u0002/g, ".*") + (p.endsWith("/") ? "" : "(?:/.*)?") + "$");
-function touches(file, p) {
-  if (/[*?]/.test(p)) return globRe(p).test(file) || (!p.includes("/") && globRe(p).test(file.split("/").pop()));
-  return file === p || file.startsWith(p.endsWith("/") ? p : `${p}/`);
+function matcher(p) {
+  if (/[*?]/.test(p)) {
+    const re = globRe(p);
+    return (file) => re.test(file) || (!p.includes("/") && re.test(file.slice(file.lastIndexOf("/") + 1)));
+  }
+  const prefix = p.endsWith("/") ? p : `${p}/`;
+  return (file) => file === p || file.startsWith(prefix);
 }
 
 export function ruleHits(linkage, files) {
   if (!linkage.recognized) return [];
   const hits = [];
   for (const { rule, paths } of linkage.rules) {
-    const matched = files.filter((f) => paths.some((p) => touches(f, p)));
+    const tests = paths.map(matcher);
+    const all = files.filter((f) => tests.some((test) => test(f)));
+    const dirs = all.filter((f) => f.endsWith("/"));
+    // 目录规则只报一次；精确文件或通配触发仍可看见目录里的具体文件。
+    const matched = dirs.length ? all.filter((f) => !dirs.some((d) => d !== f && f.startsWith(d))) : all;
     if (matched.length) hits.push({ rule, files: matched.slice(0, 20), ...(matched.length > 20 ? { more: matched.length - 20 } : {}) });
   }
   return hits;
 }
 
 // 不带改动文件时只列没有路径的规则;带上时再加上「有文字条件、按路径没命中」的规则
-export const notChecked = (linkage, files = null) => {
+export const notChecked = (linkage, files = null, hits = null) => {
   if (!linkage.recognized) return [];
-  const hit = new Set(files ? ruleHits(linkage, files).map((h) => h.rule) : []);
+  const hit = new Set(files ? (hits || ruleHits(linkage, files)).map((h) => h.rule) : []);
   return linkage.rules.filter((r) => !r.paths.length || (files && r.text_condition && !hit.has(r.rule))).map((r) => r.rule);
 };

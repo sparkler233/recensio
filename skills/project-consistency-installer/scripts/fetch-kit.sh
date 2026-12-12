@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 一致性机制 version: 2026-12-03
+# 一致性机制 version: 2026-12-12
 set -euo pipefail
 
 canonical_repository="https://github.com/sparkler233/recensio.git"
@@ -180,6 +180,20 @@ templates/一致性机制/文件联动目录.md
 一致性机制/VERSION
 一致性机制/运行规则.md
 LICENSE'
+  # 仍允许显式取得较早的正式包。新包必须有机械安装入口及其全部输入。
+  case "$validated_version" in
+    2.0.*) ;;
+    2.1.*) required_paths="$required_paths
+.agents/hooks/context-hint.mjs" ;;
+    *) required_paths="$required_paths
+.agents/hooks/context-hint.mjs
+.agents/skills/catchup/agents/openai.yaml
+.agents/skills/wrapup/agents/openai.yaml
+skills/project-consistency-installer/references/migration.md
+skills/project-consistency-installer/scripts/install.mjs
+skills/project-consistency-installer/scripts/install-plan.mjs
+skills/project-consistency-installer/scripts/known-files.json" ;;
+  esac
   while IFS= read -r relative_path; do
     [ -f "$distribution_dir/$relative_path" ] \
       || fail "distribution is incomplete: missing $relative_path"
@@ -190,11 +204,11 @@ EOF
   packaged_version=$(tr -d '\r\n' < "$distribution_dir/一致性机制/VERSION")
   [ "$packaged_version" = "$validated_version" ] \
     || fail "packaged VERSION differs from metadata kit version"
-  installer_version=$(sed -n 's/^  version: "\([^"]*\)"$/\1/p' \
+  installer_version=$(sed -n -e $'s/\r$//' -e 's/^  version: "\([^"]*\)"$/\1/p' \
     "$distribution_dir/skills/project-consistency-installer/SKILL.md")
   [ "$installer_version" = "$validated_version" ] \
     || fail "installer version differs from metadata kit version"
-  packaged_revision=$(sed -n 's/^<!-- 一致性机制 version: \([0-9][0-9-]*\) -->$/\1/p' "$distribution_dir/一致性机制/运行规则.md")
+  packaged_revision=$(sed -n -e $'s/\r$//' -e 's/^<!-- 一致性机制 version: \([0-9][0-9-]*\) -->$/\1/p' "$distribution_dir/一致性机制/运行规则.md")
   [ "$packaged_revision" = "$validated_revision" ] \
     || fail "packaged revision differs from metadata mechanism revision"
   if [[ "$validated_ref" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then

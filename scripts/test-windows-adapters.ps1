@@ -1,13 +1,17 @@
-# 一致性机制 version: 2026-12-03
+# 一致性机制 version: 2026-12-12
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
     [string]$KitDir,
 
-    [string]$GuardTestScript = (Join-Path $PSScriptRoot "test-synced-guard.mjs")
+    [string]$GuardTestScript
 )
 
 $ErrorActionPreference = "Stop"
+# Windows PowerShell 5.1 may not set PSScriptRoot yet while binding defaults with -File.
+if (-not $PSBoundParameters.ContainsKey('GuardTestScript')) {
+    $GuardTestScript = Join-Path $PSScriptRoot "test-synced-guard.mjs"
+}
 $kit = (Resolve-Path -LiteralPath $KitDir).Path
 $guardTest = (Resolve-Path -LiteralPath $GuardTestScript).Path
 
@@ -39,6 +43,25 @@ if ((Resolve-Path -LiteralPath $verifiedPath).Path -ne $kit) {
     throw "PowerShell fetch adapter returned a different distribution path: $verifiedPath"
 }
 
+# Exercise a spaced Unicode path with a non-UTF-8 console under Windows PowerShell.
+$cn = -join (@(0x4e2d, 0x6587) | ForEach-Object { [char]$_ })
+$spaced = Join-Path ([System.IO.Path]::GetTempPath()) ("kit $cn " + [guid]::NewGuid().ToString('N'))
+$oldEncoding = [Console]::OutputEncoding
+try {
+    Copy-Item -LiteralPath $kit -Destination $spaced -Recurse
+    [Console]::OutputEncoding = [System.Text.Encoding]::GetEncoding(936)
+    $check = Join-Path $spaced 'skills\project-consistency-installer\scripts\fetch-kit.ps1'
+    $paths = @(& $check -VerifyDir $spaced)
+    if ($LASTEXITCODE -ne 0 -or $paths.Count -ne 1 -or
+        (Get-Item -LiteralPath $paths[0]).FullName -ne (Get-Item -LiteralPath $spaced).FullName) {
+        throw 'PowerShell adapter lost a non-ASCII path containing spaces'
+    }
+    if ([Console]::OutputEncoding.CodePage -ne 936) { throw 'Console encoding was not restored' }
+} finally {
+    [Console]::OutputEncoding = $oldEncoding
+    Remove-Item -LiteralPath $spaced -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 $guard = Join-Path $kit ".agents\skills\wrapup\scripts\synced-guard.mjs"
 if (-not (Test-Path -LiteralPath $guard -PathType Leaf)) {
     throw "synced guard is missing from the distribution"
@@ -48,7 +71,7 @@ if ($LASTEXITCODE -ne 0) {
     throw "Windows synced guard test failed"
 }
 
-$fixture = Join-Path ([System.IO.Path]::GetTempPath()) ("project-consistency-windows-hook-{0}" -f [guid]::NewGuid().ToString("N"))
+$fixture = Join-Path ([System.IO.Path]::GetTempPath()) ("project-consistency-$cn hook-{0}" -f [guid]::NewGuid().ToString("N"))
 $mechanismName = -join (@(0x4e00, 0x81f4, 0x6027, 0x673a, 0x5236) | ForEach-Object { [char]$_ })
 $linkageName = -join (@(0x6587, 0x4ef6, 0x8054, 0x52a8, 0x76ee, 0x5f55, 0x2e, 0x6d, 0x64) | ForEach-Object { [char]$_ })
 try {

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 一致性机制 version: 2026-12-03
+// 一致性机制 version: 2026-12-12
 // 并行的机械部分:开工、同步主线、并进主线、收工。只做 Git 操作并报告结果,JSON 格式;要判断的事留给模型与用户。
 // 三条不变式:主线只前进,每一步都经过检查;交接写在分支上;不动别人的东西。满足它们,其余怎么做由 Harness 与用户决定,
 // 本脚本只是便捷工具。存在未收工的任务分支就是在并行,全部收工即回到单线程。需要 Git 2.38 及以上,版本不够时拦下并说明。
@@ -150,7 +150,8 @@ function resolveRecent() {
   const file = path.join(root, PROJECT);
   let text;
   try { text = readText(file, "utf8"); } catch { return false; }
-  const rows = text.split("\n");
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const rows = text.split(/\r?\n/);
   const start = rows.findIndex((l) => /^#{2,6}\s*最近决策/.test(l));
   if (start < 0) return false;
   let end = rows.findIndex((l, i) => i > start && /^#{1,6}\s/.test(l));
@@ -167,7 +168,7 @@ function resolveRecent() {
     for (const l of [...theirs, ...ours]) if (!out.includes(l) || !l.trim()) out.push(l);
     i = close;
   }
-  writeFileSync(file, out.join("\n"));
+  writeFileSync(file, out.join(eol));
   return git(["add", "--", PROJECT]).status === 0;
 }
 

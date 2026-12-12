@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 一致性机制 version: 2026-12-03
+// 一致性机制 version: 2026-12-12
 // hook 自检:按本项目的实际接线(`.claude/settings.json`、`.codex/hooks.json` 或 `.codex/config.toml` 里机制的 hook 项),
 // 在临时仓库里把每个 hook 跑一遍,报告哪些有输出。临时仓库复制本项目的 `.agents/` 与接线文件,造出每个 hook 都该出声的场景:
 // 主线新增了改同一文件的提交(每轮提示)、上下文刚被压缩(压缩后提醒)、会话记录里的用量已过线(用量提示,只在 Claude Code 接线)。
@@ -54,7 +54,7 @@ function fromJson(rel, host) {
   const text = readText(rel);
   if (text === null) return null;
   let data;
-  try { data = JSON.parse(text); } catch (e) { return { host, source: rel, error: `不是合法 JSON:${e.message}` }; }
+  try { data = JSON.parse(text.replace(/^\uFEFF/, "")); } catch (e) { return { host, source: rel, error: `不是合法 JSON:${e.message}` }; }
   const handlers = [];
   for (const [event, groups] of Object.entries(data?.hooks || {})) {
     for (const group of Array.isArray(groups) ? groups : []) {
@@ -168,7 +168,7 @@ function runHandler(scratch, host, h, name) {
     env.CLAUDE_PROJECT_DIR = scratch;
     if (Array.isArray(h.args)) {
       cmd = h.command;
-      argv = h.args.map((a) => String(a).replace(/\$\{CLAUDE_PROJECT_DIR\}|\$CLAUDE_PROJECT_DIR\b/g, scratch));
+      argv = h.args.map((a) => String(a).replace(/\$\{CLAUDE_PROJECT_DIR\}|\$CLAUDE_PROJECT_DIR\b/g, () => scratch));
     } else if (!windows) { cmd = "sh"; argv = ["-c", h.command]; }
     else return { status: "untested", detail: "命令字符串形式由宿主决定用哪个 shell,Windows 上未测;安装器写的是 command + args 形式" };
   } else if (windows) {

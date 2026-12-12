@@ -1,4 +1,4 @@
-// 一致性机制 version: 2026-12-03
+// 一致性机制 version: 2026-12-12
 // 启动静态检查:只读文件,不执行 hook、不修复、不写自检通过标记。
 import fs from 'node:fs';
 import path from 'node:path';
@@ -77,8 +77,8 @@ export function inspectStartup(root, host, platform = process.platform) {
   }
   if (host === 'codex') {
     const toml = read('.codex/config.toml', true);
-    if (toml !== null && /\bhooks\b/.test(toml)) {
-      // 不用自制 TOML 子集解析器冒充完整校验,避免拒绝合法的宿主配置。
+    if (toml !== null && /^\s*(?:\[{1,2}\s*)?(?:hooks|["']hooks["']|"(?:[^"\\]|\\.)*\\[uU][0-9a-fA-F]{4}[^"]*")\s*[.\]=]/m.test(toml)) {
+      // 只把键名、表头或含转义的可疑键当作待核对项，值与注释提到 hooks 不影响 JSON 检查。
       unchecked.push({ code: 'toml_hooks_not_checked', source: '.codex/config.toml' });
       uncertain = true;
     }
