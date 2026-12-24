@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 一致性机制 version: 2026-12-12
+// 一致性机制 version: 2026-12-24
 // 一次输出 catchup / wrapup 需要的 Git 范围,JSON 格式,模型直接取值,不再抄写哈希。开头的 summary 是几行人读的摘要,细节在后面的字段。
 // 用法:node scope.mjs            → 基线、基线后提交、改动清单、工作区(含未跟踪文件摘要;三类条目都有 status,未跟踪为 ?)、
 //                                   本 worktree「待提交」里的决策(pending_decisions)

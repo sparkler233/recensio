@@ -1,4 +1,4 @@
-# 一致性机制 version: 2026-12-12
+# 一致性机制 version: 2026-12-24
 name: Validate and publish clean distribution
 
 on:
@@ -36,6 +36,7 @@ jobs:
       - name: Test parallel scripts and hooks
         run: |
           node scripts/test-task.mjs
+          node scripts/test-task-safety.mjs
           node scripts/test-parallel.mjs
           node scripts/test-task-state.mjs
           node scripts/test-recent-decisions.mjs
@@ -79,6 +80,7 @@ jobs:
       - name: Test parallel scripts and hooks
         run: |
           node scripts/test-task.mjs
+          node scripts/test-task-safety.mjs
           node scripts/test-parallel.mjs
           node scripts/test-task-state.mjs
           node scripts/test-recent-decisions.mjs

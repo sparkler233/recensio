@@ -1,4 +1,4 @@
-// 一致性机制 version: 2026-12-12
+// 一致性机制 version: 2026-12-24
 // 启动静态检查:只读文件,不执行 hook、不修复、不写自检通过标记。
 import fs from 'node:fs';
 import path from 'node:path';

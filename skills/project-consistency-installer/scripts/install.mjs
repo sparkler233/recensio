@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 一致性机制 version: 2026-12-12
+// 一致性机制 version: 2026-12-24
 // 只在步骤 0 已核验的套件源中运行。不执行目标命令。plan 读取 Git 配置和引用，不写 Git。
 import fs from 'node:fs';
 import path from 'node:path';

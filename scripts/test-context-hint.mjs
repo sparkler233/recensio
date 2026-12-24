@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 一致性机制 version: 2026-12-12
+// 一致性机制 version: 2026-12-24
 // 用量提示 hook 的回归测试:Claude Code 记录格式、默认线、过线只提示一次、跌到线的一半以下才重新计、线可配置、子代理不算、
 // 自动消息触发的一轮不提示也不记录、按会话启动的 worktree 找仓库、认不出就静默。
 // 运行:node scripts/test-context-hint.mjs

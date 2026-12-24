@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 一致性机制 version: 2026-12-12
+// 一致性机制 version: 2026-12-24
 // 用量提示 hook:每轮开始时运行,只接在 Claude Code 的 UserPromptSubmit。
 // 从 Claude Code 的会话记录里读出上下文已经用了多少;过线时提示一次,同时给模型(additionalContext)和用户(systemMessage)。
 // 只报用量和一句做法:手上的事是否到了一个段落由模型判断,要不要收尾由用户决定;不保存任何工作内容,不做 Git 改动。

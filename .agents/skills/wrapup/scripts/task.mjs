@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 一致性机制 version: 2026-12-12
+// 一致性机制 version: 2026-12-24
 // 并行的机械部分:开工、同步主线、并进主线、收工。只做 Git 操作并报告结果,JSON 格式;要判断的事留给模型与用户。
 // 三条不变式:主线只前进,每一步都经过检查;交接写在分支上;不动别人的东西。满足它们,其余怎么做由 Harness 与用户决定,
 // 本脚本只是便捷工具。存在未收工的任务分支就是在并行,全部收工即回到单线程。需要 Git 2.38 及以上,版本不够时拦下并说明。
@@ -18,17 +18,19 @@
 //   node task.mjs land --finish
 //       合并版 wrapup 提交之后运行:做一个合并提交(第一父提交是主线、第二父提交是本分支),把主线快进到它并推进 synced,本分支随之前进。
 //       主线又前进了、或主线所在目录有未提交改动时拒绝,不改动任何东西
-//   node task.mjs close <分支> [--abandon]
+//   node task.mjs close <分支> [--abandon] [--discard-ignored]
 //       收工:分支的改动已全部进主线、worktree 没有未提交改动时,删 worktree 和分支。还有未进主线的改动时拒绝,
 //       列出会丢掉的提交与「待提交」决策;经用户确认放弃后加 --abandon。须在别的 worktree 中运行。
-//       宿主归档会话后 worktree 可能已脱离分支(detached):HEAD 正好是该分支末端、且只有这一个时,当作它的 worktree 一并删除。
+//       被 .gitignore 忽略、又只在这个 worktree 里有的文件不在 Git 里,删了找不回:拦下并列出,处理好或确认不要后加 --discard-ignored
+//       (依赖与缓存目录、主目录同一位置有相同内容的不算)。
+//       宿主归档会话后 worktree 可能已脱离分支(detached):只有一个停在该分支末端、且 Git 记录证明它来自这条分支时,才一并删除。
 //       默认的「<仓库名>.worktrees/」目录空了就一并删掉。已进主线、没检出的分支(catchup 概览的 merged_branches)也用它删
 // 退出码:0 完成或只是报告状态;1 执行出错;2 用法错误;3 被拦下(blocked,附原因)
 
 import process from "node:process";
 import { readSynced, writeSynced } from "./synced-ref.mjs";
 import path from "node:path";
-import { existsSync, readFileSync, rmdirSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, rmdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { readFileSync as readText, writeFileSync } from "node:fs";
@@ -49,7 +51,7 @@ const SPEC = {
   start: { values: ["--goal", "--task", "--path", "--trailer"], flags: ["--here"] },
   sync: { values: [], flags: ["--continue", "--abort"] },
   land: { values: [], flags: ["--finish"] },
-  close: { values: [], flags: ["--abandon"] },
+  close: { values: [], flags: ["--abandon", "--discard-ignored"] },
 };
 if (!SPEC[cmd]) usage(`unknown_command: ${cmd}`);
 const opt = { trailer: [] }, pos = [];
@@ -267,15 +269,20 @@ function otherTaskBranches() {
   });
 }
 
-// 做合并提交,快进主线,推进 synced,本分支随之前进。任何一步前的检查不通过都不改动东西
+const MOVED = "主线刚被别人推进,主线没有改动:运行 task.mjs land 重新同步";
+
+// 做合并提交,快进主线,推进 synced,本分支随之前进。任何一步前的检查不通过都不改动东西。
+// 主线与本分支的位置在这里各读一次,之后只用这两个值:合并提交的内容整份取自本分支,主线这时若已有本分支没同步过的提交,
+// 照做就会用旧内容盖掉别人刚并进来的文件(提交还在历史里,文件却没了),所以读到之后要再核对一次
 function finishLanding(ck, recheckSkipped) {
   const syncedBefore = readSynced(root);
   if (syncedBefore.blockers.length) blocked(syncedBefore.blockers);
   const tip = (ok(["rev-parse", canonicalRef]) || "").trim();
   if (syncedBefore.commit && git(["merge-base", "--is-ancestor", syncedBefore.commit, tip]).status !== 0) blocked(["synced_not_ancestor"]);
   const head = (ok(["rev-parse", "HEAD"]) || "").trim();
+  if (!tip || !head || git(["merge-base", "--is-ancestor", tip, head]).status !== 0) blocked(["canonical_moved"], { next: MOVED });
   const message = `${ck.subject}\n\n合并 ${current} 到 ${canonical}:本分支的检查与决策全文见第二父提交。\n`;
-  const tree = (ok(["rev-parse", "HEAD^{tree}"]) || "").trim();
+  const tree = (ok(["rev-parse", `${head}^{tree}`]) || "").trim();
   const m = git(["commit-tree", tree, "-p", tip, "-p", head, "-F", "-"], { input: message });
   if (m.status !== 0) emit({ status: "error", error: m.err || "git commit-tree failed" }, 1);
   const landed = m.out.trim();
@@ -285,12 +292,12 @@ function finishLanding(ck, recheckSkipped) {
     if (dirty.length) blocked(["canonical_worktree_dirty"], { worktree: mainWt.path, files: dirty.slice(0, 20), next: `主线所在目录有未提交的改动,主线没有改动:请用户处理那边的改动(提交或放弃)后,再运行 task.mjs land --finish` });
     const f = gitIn(mainWt.path)(["merge", "--ff-only", "-q", landed]);
     if (f.status !== 0) {
-      if ((ok(["rev-parse", canonicalRef]) || "").trim() !== tip) blocked(["canonical_moved"], { next: "主线刚被别人推进,主线没有改动:运行 task.mjs land 重新同步" });
+      if ((ok(["rev-parse", canonicalRef]) || "").trim() !== tip) blocked(["canonical_moved"], { next: MOVED });
       emit({ status: "error", error: f.err || "git merge --ff-only failed", worktree: mainWt.path }, 1);
     }
   } else {
     const u = git(["update-ref", canonicalRef, landed, tip]);
-    if (u.status !== 0) blocked(["canonical_moved"], { next: "主线刚被别人推进,主线没有改动:运行 task.mjs land 重新同步" });
+    if (u.status !== 0) blocked(["canonical_moved"], { next: MOVED });
   }
   // 主线已前进;本分支随之前进(内容相同,不改文件)
   const own = git(["merge", "--ff-only", "-q", landed]);
@@ -350,6 +357,47 @@ if (cmd === "land") {
 }
 
 // ---------- close ----------
+// 脱离分支的 worktree 是不是这条分支留下的。停在同一个提交不算证据:别的会话的目录也可能碰巧停在这里。
+// 在分支上提交或合并时,Git 在 worktree 的 HEAD 与分支两边的 reflog 各记一条相同的记录(提交、时间、说明都一样);
+// 最近一次让 HEAD 到达现在位置的那条,分支那边也有,才算。没有 reflog 或对不上就当作不是,留着不删
+function cameFrom(w, ref) {
+  const log = (dir, name) => lines(gitIn(dir)(["log", "-g", "--date=raw", "--format=%H%x1f%gd%x1f%gs", name]).out).map((l) => {
+    const [hash, at = "", subject] = l.split("\x1f");
+    return { hash, key: [hash, at.slice(at.lastIndexOf("@")), subject].join(" ") };
+  });
+  const own = log(w.path, "HEAD");
+  const arrived = own.find((e, i) => e.hash !== own[i + 1]?.hash);
+  return Boolean(arrived) && log(root, ref).some((e) => e.key === arrived.key);
+}
+
+// worktree 里被忽略、又只在那里有的文件,按最上层目录归类;读不出清单时返回 null。
+// 不算的:装依赖或运行时自动生成的目录,符号链接(删的只是链接),主目录同一位置有相同内容的
+const REGENERATED = new Set(["node_modules", ".venv", "__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache", ".DS_Store", "Thumbs.db"]);
+const COMPARE_LIMIT = 100 * 1024 * 1024; // 更大的文件不逐字节比较,当作只在那里有
+function ignoredOnlyHere(dir, mainDir) {
+  const r = gitIn(dir)(["ls-files", "--others", "--ignored", "--exclude-standard", "-z"]);
+  if (r.status !== 0) return null;
+  const spare = (file) => {
+    try {
+      const here = path.join(dir, file), there = path.join(mainDir, file), a = lstatSync(here);
+      if (a.isSymbolicLink()) return true;
+      const b = lstatSync(there);
+      return a.isFile() && b.isFile() && a.size === b.size && a.size <= COMPARE_LIMIT && readFileSync(here).equals(readFileSync(there));
+    } catch { return false; }
+  };
+  const groups = new Map();
+  for (const file of r.out.split("\0").filter(Boolean)) {
+    const parts = file.split("/");
+    if (parts.some((x) => REGENERATED.has(x)) || spare(file)) continue;
+    const key = parts.length > 1 ? `${parts[0]}/` : file;
+    const g = groups.get(key) || { path: key, files: 0, examples: [] };
+    g.files += 1;
+    if (g.examples.length < 3) g.examples.push(file);
+    groups.set(key, g);
+  }
+  return [...groups.values()].sort((a, b) => (a.path < b.path ? -1 : 1));
+}
+
 if (cmd === "close") {
   if (pos.length !== 1) usage("close 需要一个分支名");
   const branch = pos[0], ref = `refs/heads/${branch}`;
@@ -358,9 +406,9 @@ if (cmd === "close") {
   if (!head) blocked(["branch_missing"], { branch });
   if (current === branch) blocked(["run_from_other_worktree"], { branch, next: "在主线或别的 worktree 中运行 close" });
   const all = worktrees();
-  // 宿主归档会话后留下的 worktree 脱离了分支;HEAD 是这个分支末端的只认唯一的一个,不是主 worktree,也不是运行本命令的这个
+  // 宿主归档会话后留下的 worktree 脱离了分支:停在分支末端的只有一个、且确实来自这条分支才认;不是主 worktree,也不是运行本命令的这个
   const loose = all.slice(1).filter((w) => w.detached && w.head === head && path.resolve(w.path) !== path.resolve(root));
-  const wt = all.find((w) => w.branch === branch) || (loose.length === 1 ? loose[0] : null);
+  const wt = all.find((w) => w.branch === branch) || (loose.length === 1 && cameFrom(loose[0], ref) ? loose[0] : null);
   const base = (ok(["merge-base", canonicalRef, ref]) || "").trim();
   const unintegrated = base ? git(["diff", "--quiet", base, ref, "--"]).status !== 0 : true;
   let dropped = null;
@@ -370,12 +418,23 @@ if (cmd === "close") {
     if (!opt.abandon) emit({ status: "not_integrated", branch, ...dropped,
       next: "还有未进主线的改动:要保留,就在该分支的会话里说「并进主线」;经用户确认放弃后,加 --abandon 再运行" });
   }
+  let ignored = [];
   if (wt && existsSync(wt.path)) {
-    const dirty = lines(gitIn(wt.path)(["status", "--porcelain"]).out);
+    // 用户可能设置了不显示未跟踪文件,这里明确要求列出;读不出状态时不当作干净
+    const st = gitIn(wt.path)(["status", "--porcelain", "--untracked-files=normal"]);
+    if (st.status !== 0) emit({ status: "error", error: st.err || "git status failed", branch, worktree: wt.path }, 1);
+    const dirty = lines(st.out);
     if (dirty.length) blocked(["worktree_dirty"], { branch, worktree: wt.path, files: dirty.slice(0, 20), next: "该 worktree 有未提交的改动或未跟踪文件:先让任务会话提交,或由用户决定丢弃,再收工" });
+    ignored = ignoredOnlyHere(wt.path, all[0].path);
+    if (!ignored) emit({ status: "error", error: "git ls-files failed: 列不出被忽略的文件,没有删除", branch, worktree: wt.path }, 1);
+    if (ignored.length && !opt["discard-ignored"]) blocked(["ignored_files_only_here"], { branch, worktree: wt.path, ignored_only_here: ignored.slice(0, 20),
+      next: "这些文件不在 Git 里,只在这个 worktree 里有,删了找不回:看得出能重新生成的(构建产物、缓存)可以不要;原稿、素材或拿不准的,先拷到主目录同一位置,或请用户决定。都处理好后加 --discard-ignored 再运行" });
+  }
+  // 目录已经不在时,只清掉它自己的登记;不用 worktree prune,那会连带清掉别的暂时离线的目录
+  if (wt) {
     const r = git(["worktree", "remove", wt.path]);
     if (r.status !== 0) emit({ status: "error", error: r.err || "git worktree remove failed", branch, worktree: wt.path }, 1);
-  } else if (wt) git(["worktree", "prune"]);
+  }
   // 默认放在主 worktree 旁的「<仓库名>.worktrees/」下:最后一个收工后,这个目录空了就删掉,不留空壳
   const parent = wt ? path.dirname(path.resolve(wt.path)) : null;
   if (parent && parent === path.resolve(path.dirname(all[0].path), `${path.basename(all[0].path)}.worktrees`)) { try { rmdirSync(parent); } catch {} }
@@ -385,7 +444,10 @@ if (cmd === "close") {
   emit({
     status: "closed", branch, head, abandoned: Boolean(unintegrated), ...(dropped ? { dropped } : {}),
     worktree_removed: wt ? wt.path : null, ...(wt && wt.detached ? { worktree_was_detached: true } : {}),
-    ...(!wt && loose.length > 1 ? { detached_worktrees_left: loose.map((w) => w.path), note_detached: "有几个脱离分支的 worktree 都停在这个分支末端,分不清是哪一个,没有删" } : {}),
+    ...(ignored.length ? { discarded_ignored: ignored.slice(0, 20) } : {}),
+    ...(!wt && loose.length ? { detached_worktrees_left: loose.map((w) => w.path), note_detached: loose.length > 1
+      ? "有几个脱离分支的 worktree 都停在这个分支末端,分不清是哪一个,没有删"
+      : "有一个脱离分支的 worktree 停在同一个提交,但没有记录说明它来自这条分支,没有删:可能是别的会话的,要删先看里面的内容" } : {}),
     remaining_task_branches: left,
     note: left.length ? "仍有任务分支在并行" : "已没有任务分支,回到单线程",
     recover: `误删时,在 git gc 之前可用 git branch ${branch} ${head.slice(0, 12)} 找回分支`,

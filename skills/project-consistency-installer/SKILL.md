@@ -5,7 +5,7 @@ metadata:
   version: "2.2.0"
 ---
 
-<!-- 一致性机制 version: 2026-12-12 -->
+<!-- 一致性机制 version: 2026-12-24 -->
 
 # Recensio Installer
 
