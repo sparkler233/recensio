@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 一致性机制 version: 2026-12-24
+// 一致性机制 version: 2026-12-26
 // 真实 CLI、隔离文件系统与故障注入。测试不触碰其他项目、安装缓存或当前仓库的 Git 状态。
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

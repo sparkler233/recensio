@@ -1,4 +1,4 @@
-// 一致性机制 version: 2026-12-24
+// 一致性机制 version: 2026-12-26
 // 文件计划只读。以安装器自己的清单限定读写范围，不执行目标里的命令，不输出配置或项目正文。
 import fs from 'node:fs';
 import path from 'node:path';

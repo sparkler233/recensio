@@ -1,4 +1,4 @@
-# 一致性机制 version: 2026-12-24
+# 一致性机制 version: 2026-12-26
 interface:
   display_name: "Wrap Up"
   short_description: "Review linkage and close the current work cycle"

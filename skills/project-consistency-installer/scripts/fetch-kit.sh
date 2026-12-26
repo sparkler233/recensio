@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 一致性机制 version: 2026-12-24
+# 一致性机制 version: 2026-12-26
 set -euo pipefail
 
 canonical_repository="https://github.com/sparkler233/recensio.git"

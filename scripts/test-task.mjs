@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 一致性机制 version: 2026-12-24
+// 一致性机制 version: 2026-12-26
 // 并行生命周期回归测试(决策 107–110):开工 → 工作 → 谁合并谁负责(land:自动检查点 → 同步 → 合并版 wrapup → 快进主线、推进 synced)
 // → 收工;以及每轮提示只在相关时出现、合并冲突在本分支解决、快进失败后重试(不相关时跳过重新检查、相关时要求重新检查)、
 // 「最近决策」冲突由脚本重新生成、主线目录不干净时拒绝、主线没检出时直接更新引用、合并后继续工作与新分支不沿用别人的任务名。
@@ -245,18 +245,32 @@ try {
   assert.equal(task(g, ["land", "--finish"]).status, "landed");
   assert.equal(read(repo, "底稿.md"), draft("口径 C", "来源 Y"));
 
-  // 主线目录有未提交改动:拒绝,主线不变;处理后照常完成
+  // 主线目录有未提交改动,这次合并也改了同一个文件:拒绝,主线不变;处理后照常完成
   const k = task(repo, ["start", "task/k"]).worktree;
   write(k, "k.md", "k\n");
-  git(k, "add", "k.md");
+  write(k, "底稿.md", draft("口径 C", "来源 Z"));
+  git(k, "add", "k.md", "底稿.md");
   task(k, ["land"]);
   landWrapup(k, "并入 K");
-  write(repo, "第三章.md", chapter("主线上有人在改", "B 改的第七行"));
+  write(repo, "底稿.md", draft("主线上有人在改", "来源 Y"));
   const before = rev(repo, "main");
-  assert.equal(task(k, ["land", "--finish"], 3).blockers[0], "canonical_worktree_dirty");
+  const kd = task(k, ["land", "--finish"], 3);
+  assert.equal(kd.blockers[0], "canonical_worktree_dirty");
+  assert.deepEqual(kd.files, ["底稿.md"]);
   assert.equal(rev(repo, "main"), before);
-  git(repo, "checkout", "--", "第三章.md");
-  assert.equal(task(k, ["land", "--finish"]).status, "landed");
+  assert.equal(read(repo, "底稿.md"), draft("主线上有人在改", "来源 Y"));
+  git(repo, "checkout", "--", "底稿.md");
+  // 改的是别的文件(一个没暂存、一个已暂存):照常完成,那些改动原样留着
+  write(repo, "第三章.md", chapter("主线上有人在改", "B 改的第七行"));
+  write(repo, "主线新稿.md", "还没提交\n");
+  git(repo, "add", "主线新稿.md");
+  const kl = task(k, ["land", "--finish"]);
+  assert.equal(kl.status, "landed");
+  assert.deepEqual([...kl.canonical_worktree_uncommitted].sort(), ["主线新稿.md", "第三章.md"].sort());
+  assert.equal(read(repo, "第三章.md"), chapter("主线上有人在改", "B 改的第七行"));
+  assert.equal(read(repo, "k.md"), "k\n");
+  assert.equal(git(repo, "status", "--porcelain", "--untracked-files=no").split("\n").length, 2);
+  git(repo, "reset", "-q", "--hard");
 
   // 主线没检出在任何地方(原目录切到了自己的分支):直接更新主线引用
   git(repo, "switch", "-q", "-c", "home");

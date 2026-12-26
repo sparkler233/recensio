@@ -1,4 +1,4 @@
-# 一致性机制 version: 2026-12-24
+# 一致性机制 version: 2026-12-26
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]

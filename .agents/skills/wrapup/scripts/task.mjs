@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 一致性机制 version: 2026-12-24
+// 一致性机制 version: 2026-12-26
 // 并行的机械部分:开工、同步主线、并进主线、收工。只做 Git 操作并报告结果,JSON 格式;要判断的事留给模型与用户。
 // 三条不变式:主线只前进,每一步都经过检查;交接写在分支上;不动别人的东西。满足它们,其余怎么做由 Harness 与用户决定,
 // 本脚本只是便捷工具。存在未收工的任务分支就是在并行,全部收工即回到单线程。需要 Git 2.38 及以上,版本不够时拦下并说明。
@@ -17,7 +17,9 @@
 //       然后提示走合并版 wrapup(decisions.mjs --land),或者(已走过合并版 wrapup、之后主线新增的改动与本分支不相关时)直接完成合并
 //   node task.mjs land --finish
 //       合并版 wrapup 提交之后运行:做一个合并提交(第一父提交是主线、第二父提交是本分支),把主线快进到它并推进 synced,本分支随之前进。
-//       主线又前进了、或主线所在目录有未提交改动时拒绝,不改动任何东西
+//       主线又前进了、或主线所在目录里没提交的改动与这次合并改到同一批文件时拒绝,不改动任何东西;改的是别的文件时照常完成,那些改动原样留着
+//   sync 与 land 都会先看一件事:合并要新写进目录的文件里,目录中已经有、又不在 Git 里的(多半是被 .gitignore 忽略的本地文件)。
+//       Git 合并时会直接用新来的那份盖掉它,原来的找不回,所以拦下并列出;内容相同的不拦
 //   node task.mjs close <分支> [--abandon] [--discard-ignored]
 //       收工:分支的改动已全部进主线、worktree 没有未提交改动时,删 worktree 和分支。还有未进主线的改动时拒绝,
 //       列出会丢掉的提交与「待提交」决策;经用户确认放弃后加 --abandon。须在别的 worktree 中运行。
@@ -102,6 +104,30 @@ function taskBranches() {
   const unmerged = lines(ok(["branch", "--no-merged", canonicalRef, "--format=%(refname:short)"]));
   return [...new Set([...unmerged, ...worktrees().map((w) => w.branch).filter(Boolean)])].filter((b) => b !== canonical).sort();
 }
+// 从 from 到 to 新增的文件里,dir 中已经有、又不在 Git 里的。Git 把被忽略的文件当作可以覆盖,合并时直接换成新来的那份,
+// 原来的不在 Git 里,找不回;没被忽略的未跟踪文件 Git 自己会拒绝,这里一并报出,说法更清楚。内容与新来的相同的不算。
+// from 是 dir 现在所在的提交,或它与 to 的共同起点(dir 的分支自己也有的文件已被跟踪,会被排除)
+function wouldOverwrite(dir, from, to) {
+  const g = gitIn(dir), split = (r) => (r.status === 0 ? r.out : "").split("\0").filter(Boolean);
+  const onDisk = (f) => { try { return lstatSync(path.join(dir, f)); } catch { return null; } };
+  const present = split(g(["diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", from, to, "--"])).filter(onDisk);
+  const tracked = new Set();
+  for (let i = 0; i < present.length; i += 200) for (const f of split(g(["--literal-pathspecs", "ls-files", "-z", "--", ...present.slice(i, i + 200)]))) tracked.add(f);
+  return present.filter((f) => {
+    if (tracked.has(f)) return false;
+    if (!onDisk(f).isFile()) return true;
+    const mine = g(["hash-object", "--", f]), theirs = g(["rev-parse", "-q", "--verify", `${to}:${f}`]);
+    return !(mine.status === 0 && theirs.status === 0 && mine.out.trim() === theirs.out.trim());
+  });
+}
+const OVERWRITE_NEXT = "这些文件在该目录里有、不在 Git 里,合并会用新来的同名文件盖掉,盖掉后找不回:要保留的先挪开或改名,确认不要的删掉,拿不准的请用户决定;处理后重新运行";
+function guardOverwrite(dir, from, to) {
+  const files = wouldOverwrite(dir, from, to);
+  if (files.length) blocked(["would_overwrite_untracked"], { worktree: dir, files: files.slice(0, 20), total: files.length, next: OVERWRITE_NEXT });
+}
+// 同步主线会新写进本目录的文件:主线自共同起点以来新增的
+const guardSync = () => { const base = (ok(["merge-base", "HEAD", canonicalRef]) || "").trim(); if (base) guardOverwrite(root, base, canonicalRef); };
+
 // 提交说明经 stdin 传给 git,不经 shell 拼接
 const commitWith = (message, cwdFor, extra = []) => gitIn(cwdFor)(["commit", "-q", ...extra, "-F", "-"], { input: message });
 
@@ -225,6 +251,7 @@ if (cmd === "sync") {
   if (merging()) blocked(["merge_in_progress"], { next: "有进行中的合并:解决后用 task.mjs sync --continue,或用 --abort 放弃" });
   const dirty = dirtyTracked();
   if (dirty.length) blocked(["dirty_worktree"], { files: dirty.slice(0, 20), next: "已跟踪文件有未提交改动:先做检查点(wrapup),再同步" });
+  guardSync();
   const r = syncCore();
   emit(r.status === "conflict" ? { ...r, next: conflictNext("") } : r, r.status === "error" ? 1 : 0);
 }
@@ -281,19 +308,32 @@ function finishLanding(ck, recheckSkipped) {
   if (syncedBefore.commit && git(["merge-base", "--is-ancestor", syncedBefore.commit, tip]).status !== 0) blocked(["synced_not_ancestor"]);
   const head = (ok(["rev-parse", "HEAD"]) || "").trim();
   if (!tip || !head || git(["merge-base", "--is-ancestor", tip, head]).status !== 0) blocked(["canonical_moved"], { next: MOVED });
+  // 主线所在目录:没提交的改动与这次合并改到同一批文件时拦下;改的是别的文件时快进不会碰它们,照常进行
+  const mainWt = worktrees().find((w) => w.branch === canonical);
+  const there = mainWt && existsSync(mainWt.path) ? mainWt.path : null;
+  let kept = [];
+  if (there) {
+    const z = (args) => { const r = gitIn(there)(args); return r.status === 0 ? r.out.split("\0").filter(Boolean) : null; };
+    const dirty = z(["diff", "--name-only", "--no-renames", "-z", "HEAD", "--"]);
+    const incoming = z(["diff", "--name-only", "--no-renames", "-z", tip, head, "--"]);
+    const busy = gitIn(there)(["rev-parse", "-q", "--verify", "MERGE_HEAD"]).status === 0;
+    const overlap = dirty && incoming ? dirty.filter((f) => incoming.includes(f)) : null;
+    if (busy || !overlap || overlap.length) blocked(["canonical_worktree_dirty"], { worktree: there, files: (overlap && overlap.length ? overlap : dirty || []).slice(0, 20),
+      next: busy || !overlap ? "主线所在目录有进行中的合并或读不出状态,主线没有改动:请用户处理后,再运行 task.mjs land --finish"
+        : "主线所在目录里这些文件有未提交的改动,这次合并也改了它们,主线没有改动:请主线上的会话先收尾(提交),或由用户处理(提交或放弃)后,再运行 task.mjs land --finish" });
+    guardOverwrite(there, tip, head);
+    kept = dirty;
+  }
   const message = `${ck.subject}\n\n合并 ${current} 到 ${canonical}:本分支的检查与决策全文见第二父提交。\n`;
   const tree = (ok(["rev-parse", `${head}^{tree}`]) || "").trim();
   const m = git(["commit-tree", tree, "-p", tip, "-p", head, "-F", "-"], { input: message });
   if (m.status !== 0) emit({ status: "error", error: m.err || "git commit-tree failed" }, 1);
   const landed = m.out.trim();
-  const mainWt = worktrees().find((w) => w.branch === canonical);
-  if (mainWt && existsSync(mainWt.path)) {
-    const dirty = lines(gitIn(mainWt.path)(["status", "--porcelain", "--untracked-files=no"]).out);
-    if (dirty.length) blocked(["canonical_worktree_dirty"], { worktree: mainWt.path, files: dirty.slice(0, 20), next: `主线所在目录有未提交的改动,主线没有改动:请用户处理那边的改动(提交或放弃)后,再运行 task.mjs land --finish` });
-    const f = gitIn(mainWt.path)(["merge", "--ff-only", "-q", landed]);
+  if (there) {
+    const f = gitIn(there)(["merge", "--ff-only", "-q", landed]);
     if (f.status !== 0) {
       if ((ok(["rev-parse", canonicalRef]) || "").trim() !== tip) blocked(["canonical_moved"], { next: MOVED });
-      emit({ status: "error", error: f.err || "git merge --ff-only failed", worktree: mainWt.path }, 1);
+      emit({ status: "error", error: f.err || "git merge --ff-only failed", worktree: there }, 1);
     }
   } else {
     const u = git(["update-ref", canonicalRef, landed, tip]);
@@ -308,6 +348,7 @@ function finishLanding(ck, recheckSkipped) {
   emit({
     status: "landed", canonical_branch: canonical, commit: landed.slice(0, 12), checked: ck.commit.slice(0, 12), recheck_skipped: recheckSkipped,
     branch_advanced: own.status === 0, synced, other_task_branches: others,
+    ...(kept.length ? { canonical_worktree_uncommitted: kept.slice(0, 20), canonical_worktree_note: "主线所在目录里这些未提交的改动原样留着,这次合并没有碰它们" } : {}),
     note: others.length ? "主线已前进,其他任务分支下一轮开始时按相关性收到提示" : "已没有别的任务分支在并行:可以回到主线单线程工作,或留在本分支继续",
   });
 }
@@ -325,6 +366,7 @@ if (cmd === "land") {
     if (rel.related) blocked(["recheck_needed"], { ...rel, next: "检查之后主线新增的改动与本分支相关:重新走合并版 wrapup(--land),再运行 task.mjs land --finish" });
     finishLanding(ck, ck.against !== (ok(["rev-parse", canonicalRef]) || "").trim());
   }
+  guardSync();
   // 1. 未提交的改动自动提交为检查点:沿用上一个检查点的任务名与三行
   let autoCheckpoint = null;
   const dirty = dirtyTracked();

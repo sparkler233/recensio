@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 一致性机制 version: 2026-12-24
+// 一致性机制 version: 2026-12-26
 
 import assert from "node:assert/strict";
 import fs from "node:fs";

@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-// 一致性机制 version: 2026-12-24
+// 一致性机制 version: 2026-12-26
 // 并进主线与收工不丢文件的回归测试:
 // 1. 别的分支恰好在「核对完主线」与「快进主线」之间并进来:后完成的一方要么被拦下重来,要么两边的文件都在,不能用旧内容盖掉对方;
-// 2. 收工只删确实属于这条分支的 worktree,不凭提交号相同去认;没进 Git 又只在那里有的文件先拦下。
+// 2. 收工只删确实属于这条分支的 worktree,不凭提交号相同去认;没进 Git 又只在那里有的文件先拦下;
+// 3. 并进主线与同步主线不盖掉目录里不在 Git 里的同名文件。
 // 交错用预加载模块包住子进程里的 spawnSync 实现,不依赖 shell,Windows 上同样能跑。
 
 import assert from "node:assert/strict";
@@ -170,6 +171,51 @@ require("node:module").syncBuiltinESMExports();
   assert.equal(listed.includes(away), true, "没点名的登记留着");
   fs.renameSync(`${away}.off`, away);
   assert.equal(git(away, "symbolic-ref", "--short", "HEAD"), "task/离线乙", "目录回来后照常能用");
+
+  // ---------- 3. 合并不盖掉目录里不在 Git 里的同名文件 ----------
+  const o = init("pck-overwrite-", "资料/\n");
+  // 并进主线:主线目录里有被忽略的本地表,分支把同名文件破例纳入了 Git
+  write(o, "资料/选刊.csv", "本机的私人明细\n");
+  write(o, "资料/同样.csv", "两边一样\n");
+  const ow = native(task(o, ["start", "task/纳入"]).worktree);
+  write(ow, "资料/选刊.csv", "分支里的另一份\n");
+  write(ow, "资料/同样.csv", "两边一样\n");
+  write(ow, "正文.md", "正文\n");
+  git(ow, "add", "-f", "资料/选刊.csv", "资料/同样.csv");
+  git(ow, "add", "正文.md");
+  assert.equal(task(ow, ["land"]).status, "needs_wrapup");
+  run(process.execPath, [S("decisions.mjs"), "apply", "--land", "--commit", "--title", "并入纳入"], ow);
+  const mainBefore = git(o, "rev-parse", "main");
+  const ob = task(ow, ["land", "--finish"], 3);
+  assert.equal(ob.blockers[0], "would_overwrite_untracked");
+  assert.deepEqual(ob.files, ["资料/选刊.csv"], "内容相同的不拦");
+  assert.equal(native(ob.worktree), o);
+  assert.equal(git(o, "rev-parse", "main"), mainBefore, "被拦下时主线不动");
+  assert.equal(fs.readFileSync(path.join(o, "资料/选刊.csv"), "utf8"), "本机的私人明细\n");
+  fs.renameSync(path.join(o, "资料/选刊.csv"), path.join(o, "资料/选刊-本机.csv"));
+  assert.equal(task(ow, ["land", "--finish"]).status, "landed");
+  assert.equal(fs.readFileSync(path.join(o, "资料/选刊.csv"), "utf8"), "分支里的另一份\n");
+  assert.equal(fs.readFileSync(path.join(o, "资料/选刊-本机.csv"), "utf8"), "本机的私人明细\n");
+
+  // 同步主线:分支目录里有被忽略的本地文件,主线新增了同名文件;sync 与 land 都先拦下,连自动检查点也不做
+  const os2 = native(task(o, ["start", "task/同步"]).worktree);
+  write(os2, "资料/新表.csv", "分支目录里的本地稿\n");
+  write(os2, "改动.md", "还没提交\n");
+  git(os2, "add", "改动.md");
+  write(o, "资料/新表.csv", "主线纳入的\n");
+  git(o, "add", "-f", "资料/新表.csv");
+  git(o, "commit", "-qm", "主线纳入新表");
+  const headBefore = git(os2, "rev-parse", "HEAD");
+  const lb = task(os2, ["land"], 3);
+  assert.equal(lb.blockers[0], "would_overwrite_untracked");
+  assert.deepEqual(lb.files, ["资料/新表.csv"]);
+  assert.equal(git(os2, "rev-parse", "HEAD"), headBefore, "被拦下时不提交检查点");
+  git(os2, "commit", "-qm", "检查点");
+  assert.equal(task(os2, ["sync"], 3).blockers[0], "would_overwrite_untracked");
+  assert.equal(fs.readFileSync(path.join(os2, "资料/新表.csv"), "utf8"), "分支目录里的本地稿\n");
+  fs.rmSync(path.join(os2, "资料/新表.csv"));
+  assert.equal(task(os2, ["sync"]).status, "synced");
+  assert.equal(fs.readFileSync(path.join(os2, "资料/新表.csv"), "utf8"), "主线纳入的\n");
 
   console.log("并进主线与收工不丢文件测试通过");
 } finally {
