@@ -212,7 +212,7 @@ try {
   cur = state(wt).current_branch_state;
   assert.deepEqual(cur.task.commits_since_checkpoint.map((c) => c.subject), ["第二节草稿"]);
   others = state(tsRepo).other_branches;
-  assert.deepEqual(others[0].task, { name: "agent/第三章", remaining: "还剩:重写第二节", commits_since_checkpoint: 1 });
+  assert.deepEqual(others[0].task, { name: "agent/第三章", progress: "结构调整完成", remaining: "还剩:重写第二节", commits_since_checkpoint: 1 });
   assert.equal(others[0].merge_into_canonical.status, git(tsRepo, "version").match(/2\.(\d+)/) && Number(git(tsRepo, "version").match(/2\.(\d+)/)[1]) >= 38 ? "clean" : "unavailable");
 
   // 主线改了同一个文件:分支上看到交集与冲突

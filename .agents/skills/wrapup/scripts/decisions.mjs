@@ -19,6 +19,7 @@
 // 另加 `Task:` 与 `Land-Checked: <主线提交>`(检查时依据的主线);分支落后主线时拒绝,先运行 task.mjs land。
 // 分支上的提交(含合并模式)是任务检查点:自动加 trailer `Task: <任务名>`;任务名沿用分支上最近一个检查点,没有则用分支名。
 // 三行由 --goal / --progress / --remaining 传入(由模型判断要不要写,脚本不检查),脚本写成「目标:」「进度:」「还剩:」三行;
+// 有要别的会话或用户来定、来接的事时,另用 --pending 写一行「待定:」,catchup 概览会把各分支的这一行汇总出来(定了或没有了写「无」);
 // 没给的行沿用上一个检查点(输出中 carried_task_lines)。目标写整个任务(不是本次会话的范围),还剩写这个任务还有什么没做(做完写「无」),
 // 不写提交、合并这类收尾动作。任务名同样写整个任务,不写当前这一步。
 // 「待提交」里有决策时,--commit 连同 PROJECT 一起暂存(决策随检查点提交)。
@@ -35,6 +36,7 @@
 //   --title "..."         提交标题(模型撰写);迁出决策时标题末尾的〔决策 N〕由脚本补上(已写了就不重复)。
 //                         --intro "..." 可选说明段。写入提交说明文件,不经 shell 管道拼接
 //   --goal / --progress / --remaining "..."   分支上:检查点的目标、进度、还剩(见上)
+//   --pending "..."       分支上:检查点的「待定」一行(见上),可选
 //   --limit N             「最近决策」上限,默认 10
 //   --task "..."          分支上换了任务时指定新任务名(默认沿用上一个检查点的任务名);写整个任务,不写当前这一步
 //   --land                分支上:合并版 wrapup(见上)
@@ -54,12 +56,12 @@ if (cmd === "--help" || cmd === "-h" || cmd === "help" || argv.includes("--help"
   process.stdout.write(leadingComments(readFileSync(fileURLToPath(import.meta.url), "utf8")));
   process.exit(0);
 }
-const opt = { supersede: [], partial: [], mention: [], trailer: [], limit: 10, title: "", intro: "", task: "", goal: "", progress: "", remaining: "", land: false, commit: false };
+const opt = { supersede: [], partial: [], mention: [], trailer: [], limit: 10, title: "", intro: "", task: "", goal: "", progress: "", remaining: "", pending: "", land: false, commit: false };
 if (!["plan", "apply", "check", "regen"].includes(cmd)) {
   process.stdout.write(JSON.stringify({ error: `unknown_command: ${cmd}`, hint: "node decisions.mjs --help 查看用法" }) + "\n");
   process.exit(2);
 }
-const WITH_VALUE = ["--supersede","--partial","--mention","--trailer","--limit","--title","--intro","--task","--goal","--progress","--remaining"], KNOWN = [...WITH_VALUE, "--land", "--commit"];
+const WITH_VALUE = ["--supersede","--partial","--mention","--trailer","--limit","--title","--intro","--task","--goal","--progress","--remaining","--pending"], KNOWN = [...WITH_VALUE, "--land", "--commit"];
 for (let i = 0; i < argv.length; i += 1) {
   if (!KNOWN.includes(argv[i]) || (WITH_VALUE.includes(argv[i]) && argv[i + 1] === undefined)) {
     process.stdout.write(JSON.stringify({ error: `unknown_or_incomplete_option: ${argv[i]}`, hint: "node decisions.mjs --help 查看用法;未做任何改动" }) + "\n");
@@ -80,12 +82,12 @@ for (let i = 0; i < argv.length; i += 1) {
   }
   else if (k === "--trailer") { opt.trailer.push(v); i += 1; }
   else if (k === "--limit") { if (!/^[1-9]\d*$/.test(v.trim())) badValue(k, v); opt.limit = Number(v); i += 1; }
-  else if (["--title", "--intro", "--task", "--goal", "--progress", "--remaining"].includes(k)) { opt[k.slice(2)] = v; i += 1; }
+  else if (["--title", "--intro", "--task", "--goal", "--progress", "--remaining", "--pending"].includes(k)) { opt[k.slice(2)] = v; i += 1; }
   else if (k === "--land" || k === "--commit") opt[k.slice(2)] = true;
 }
 // 说明段里字面的 `\n`(如 zsh 双引号不转义)按换行处理;三行各自的值里不留换行
 opt.intro = opt.intro.replace(/\\n/g, "\n");
-for (const k of ["goal", "progress", "remaining"]) opt[k] = opt[k].replace(/\\n|\s*\n\s*/g, " ").trim();
+for (const k of ["goal", "progress", "remaining", "pending"]) opt[k] = opt[k].replace(/\\n|\s*\n\s*/g, " ").trim();
 
 let root = process.cwd();
 function git(args) {
@@ -167,10 +169,10 @@ function lastTask() {
 const task = mode ? (opt.task.trim() || lastTask() || mode.branch) : null;
 
 // 检查点的三行:选项给的,加上说明段里已写的;两处都没有的行沿用上一个检查点(carried)
-const LABELS = ["目标", "进度", "还剩"];
+const LABELS = ["目标", "进度", "还剩", "待定"];
 function taskBlock() {
   if (!mode) return { lines: [], carried: [] };
-  const own = [[LABELS[0], opt.goal], [LABELS[1], opt.progress], [LABELS[2], opt.remaining]].filter(([, v]) => v).map(([k, v]) => `${k}:${v}`);
+  const own = [[LABELS[0], opt.goal], [LABELS[1], opt.progress], [LABELS[2], opt.remaining], [LABELS[3], opt.pending]].filter(([, v]) => v).map(([k, v]) => `${k}:${v}`);
   const has = new Set([...own, ...taskLines(opt.intro)].map((l) => l.slice(0, 2)));
   const prev = findCheckpoint(process.cwd(), "Task", `refs/heads/${mode.branch}`);
   const carried = prev ? taskLines(run(["log", "-1", "--format=%B", prev.commit])).filter((l) => !has.has(l.slice(0, 2))) : [];

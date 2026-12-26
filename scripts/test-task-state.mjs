@@ -128,6 +128,27 @@ try {
   assert.deepEqual(a.branch_mode.carried_task_lines, ["目标:整理文献综述", "还剩:写综述"]);
   assert.deepEqual(a.task_lines, ["目标:整理文献综述", "进度:综述写了一半", "还剩:写综述"], "按目标、进度、还剩排列");
   assert.equal(only(current(wt2)).task.message.split("\n\n")[1], "目标:整理文献综述\n进度:综述写了一半\n还剩:写综述");
+  // 「待定」一行:留给别的会话或用户来定的事,主线的概览把它汇总出来;之后的检查点沿用,写「无」就不再列出
+  const fromMain = () => { const o = node(repo, scope, ["--overview"]); return { o, b: o.other_branches.find((x) => x.branch === "agent/文献") }; };
+  assert.equal(fromMain().b.task.to_decide, undefined, "没写待定时不给这个字段");
+  fs.writeFileSync(path.join(wt2, "文献.md"), "文献\n综述\n口径待定\n");
+  git(wt2, "add", "-A");
+  a = node(wt2, decisions, ["apply", "--commit", "--title", "文献:等口径", "--pending", "近五年还是近十年,请定"]);
+  assert.deepEqual(a.task_lines, ["目标:整理文献综述", "进度:综述写了一半", "还剩:写综述", "待定:近五年还是近十年,请定"]);
+  let m = fromMain();
+  assert.equal(m.b.task.progress, "综述写了一半");
+  assert.equal(m.b.task.to_decide, "近五年还是近十年,请定");
+  assert.ok(m.o.summary.includes("agent/文献 待定:近五年还是近十年,请定"), "摘要里逐条列出待定");
+  fs.writeFileSync(path.join(wt2, "文献.md"), "文献\n综述\n近五年\n");
+  git(wt2, "add", "-A");
+  a = node(wt2, decisions, ["apply", "--commit", "--title", "文献:按近五年", "--progress", "按近五年筛完"]);
+  assert.ok(a.branch_mode.carried_task_lines.includes("待定:近五年还是近十年,请定"), "没重写时沿用");
+  fs.writeFileSync(path.join(wt2, "文献.md"), "文献\n综述\n近五年\n定稿\n");
+  git(wt2, "add", "-A");
+  node(wt2, decisions, ["apply", "--commit", "--title", "文献:口径已定", "--pending", "无"]);
+  m = fromMain();
+  assert.equal(m.b.task.to_decide, undefined, "写了「无」就不再列出");
+  assert.equal(m.o.summary.some((x) => x.includes("待定")), false);
   // 本 worktree「待提交」里的决策出现在概况里(含未提交的)
   fs.writeFileSync(path.join(wt2, "PROJECT.md"), project.replace("(暂无)", "- 2026-09-02 · 决策 2:文献只收近五年\n  - 决定:只收近五年。"));
   assert.deepEqual(node(wt2, scope, ["--overview"]).pending_decisions, ["2026-09-02 · 决策 2:文献只收近五年"]);

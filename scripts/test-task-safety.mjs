@@ -217,6 +217,22 @@ require("node:module").syncBuiltinESMExports();
   assert.equal(task(os2, ["sync"]).status, "synced");
   assert.equal(fs.readFileSync(path.join(os2, "资料/新表.csv"), "utf8"), "主线纳入的\n");
 
+  // ---------- 4. 开工时报出新目录里看不到的东西 ----------
+  const u = init("pck-unseen-", "资料/\nnode_modules/\n");
+  assert.equal(task(u, ["start", "task/干净"]).not_in_worktree, undefined, "主线目录干净时不给");
+  write(u, "PROJECT.md", "# 测试\n\n刚记下、还没提交的决策\n");
+  write(u, "新方案.md", "还没加进 Git\n");
+  write(u, "资料/私人表.csv", "只在主目录\n");
+  write(u, "node_modules/x/index.js", "x\n");
+  const un = task(u, ["start", "task/派活", "--goal", "做一件事"]).not_in_worktree;
+  assert.equal(native(un.main_worktree), u);
+  assert.deepEqual([...un.uncommitted].sort(), ["PROJECT.md", "新方案.md"]);
+  assert.deepEqual(un.ignored_only_in_main.map((x) => x.path), ["资料/"], "依赖目录不算");
+  // 宿主已建好目录时(--here)同样报出
+  const hw = `${u}-宿主建的`; temps.push(hw);
+  git(u, "worktree", "add", "-q", "-b", "task/宿主", hw, "main");
+  assert.deepEqual(task(hw, ["start", "--here", "--goal", "另一件事"]).not_in_worktree.ignored_only_in_main.map((x) => x.path), ["资料/"]);
+
   console.log("并进主线与收工不丢文件测试通过");
 } finally {
   for (const t of temps) fs.rmSync(t, { recursive: true, force: true });

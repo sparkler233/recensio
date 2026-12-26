@@ -9,6 +9,7 @@
 //       输出新会话该在哪里打开和一句开场白。任务名默认用分支名,可以是中文
 //   node task.mjs start --here --goal "目标" [--task "任务名"]
 //       宿主已建好分支和 worktree 时,在其中只写检查点
+//       两种写法都会报出新目录里看不到的东西(not_in_worktree):主线所在目录没提交的改动、只在那里有的被忽略文件
 //   node task.mjs sync [--continue | --abort]
 //       在本分支上把主线 merge 进来(已跟踪文件须没有未提交改动)。合并干净时由脚本提交;PROJECT.md「最近决策」一段是按 git 生成的,
 //       那里的冲突由脚本处理并重新生成;其余冲突留给模型(冲突块 ||||||| 之后是原文),解决并 git add 后用 --continue,--abort 放弃
@@ -18,6 +19,11 @@
 //   node task.mjs land --finish
 //       合并版 wrapup 提交之后运行:做一个合并提交(第一父提交是主线、第二父提交是本分支),把主线快进到它并推进 synced,本分支随之前进。
 //       主线又前进了、或主线所在目录里没提交的改动与这次合并改到同一批文件时拒绝,不改动任何东西;改的是别的文件时照常完成,那些改动原样留着
+//   node task.mjs land <分支> | land --abort
+//       在主线所在目录里把一条分支并进来(不进那条分支的目录,它的会话已经不在时也能用;没有分支名的 worktree 可以给提交号)。
+//       先查再动:主线所在目录有已暂存的改动、或没提交的改动与这条分支改到同一批文件时拒绝。然后开始合并、停在提交之前:
+//       没有冲突就照主线 wrapup 收尾(范围里已含并进来的改动),decisions.mjs apply --commit 的那次提交就是合并提交,之后照常推进 synced;
+//       有冲突时在这里解决后 git add 再收尾,或用 land --abort 撤销、交回那条分支的会话先 sync
 //   sync 与 land 都会先看一件事:合并要新写进目录的文件里,目录中已经有、又不在 Git 里的(多半是被 .gitignore 忽略的本地文件)。
 //       Git 合并时会直接用新来的那份盖掉它,原来的找不回,所以拦下并列出;内容相同的不拦
 //   node task.mjs close <分支> [--abandon] [--discard-ignored]
@@ -52,7 +58,7 @@ const [cmd, ...rest] = argv;
 const SPEC = {
   start: { values: ["--goal", "--task", "--path", "--trailer"], flags: ["--here"] },
   sync: { values: [], flags: ["--continue", "--abort"] },
-  land: { values: [], flags: ["--finish"] },
+  land: { values: [], flags: ["--finish", "--abort"] },
   close: { values: [], flags: ["--abandon", "--discard-ignored"] },
 };
 if (!SPEC[cmd]) usage(`unknown_command: ${cmd}`);
@@ -131,6 +137,50 @@ const guardSync = () => { const base = (ok(["merge-base", "HEAD", canonicalRef])
 // 提交说明经 stdin 传给 git,不经 shell 拼接
 const commitWith = (message, cwdFor, extra = []) => gitIn(cwdFor)(["commit", "-q", ...extra, "-F", "-"], { input: message });
 
+// worktree 里被忽略、又只在那里有的文件,按最上层目录归类;读不出清单时返回 null。
+// 不算的:装依赖或运行时自动生成的目录,符号链接(删的只是链接),主目录同一位置有相同内容的
+const REGENERATED = new Set(["node_modules", ".venv", "__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache", ".DS_Store", "Thumbs.db"]);
+const COMPARE_LIMIT = 100 * 1024 * 1024; // 更大的文件不逐字节比较,当作只在那里有
+function ignoredOnlyHere(dir, mainDir) {
+  const r = gitIn(dir)(["ls-files", "--others", "--ignored", "--exclude-standard", "-z"]);
+  if (r.status !== 0) return null;
+  const spare = (file) => {
+    try {
+      const here = path.join(dir, file), there = path.join(mainDir, file), a = lstatSync(here);
+      if (a.isSymbolicLink()) return true;
+      const b = lstatSync(there);
+      return a.isFile() && b.isFile() && a.size === b.size && a.size <= COMPARE_LIMIT && readFileSync(here).equals(readFileSync(there));
+    } catch { return false; }
+  };
+  const groups = new Map();
+  for (const file of r.out.split("\0").filter(Boolean)) {
+    const parts = file.split("/");
+    if (parts.some((x) => REGENERATED.has(x)) || spare(file)) continue;
+    const key = parts.length > 1 ? `${parts[0]}/` : file;
+    const g = groups.get(key) || { path: key, files: 0, examples: [] };
+    g.files += 1;
+    if (g.examples.length < 3) g.examples.push(file);
+    groups.set(key, g);
+  }
+  return [...groups.values()].sort((a, b) => (a.path < b.path ? -1 : 1));
+}
+
+// 新 worktree 从主线已提交的内容起步:主线所在目录里没提交的改动、只在那里有的被忽略文件,那边看不到。
+// 只报出来,要不要先提交、要不要指给对方路径,由派活的一方定
+function unseenFrom(here) {
+  const all = worktrees(), mainDir = (all.find((w) => w.branch === canonical) || all[0]).path;
+  if (!existsSync(mainDir) || path.resolve(mainDir) === path.resolve(here)) return null;
+  const st = gitIn(mainDir)(["status", "--porcelain", "--untracked-files=normal", "-z"]);
+  const uncommitted = [];
+  if (st.status === 0) { const e = st.out.split("\0").filter(Boolean); for (let i = 0; i < e.length; i += 1) { uncommitted.push(e[i].slice(3)); if (/^[RC]/.test(e[i])) i += 1; } }
+  const ignored = ignoredOnlyHere(mainDir, here) || [];
+  if (!uncommitted.length && !ignored.length) return null;
+  return { main_worktree: mainDir,
+    ...(uncommitted.length ? { uncommitted: uncommitted.slice(0, 20), uncommitted_total: uncommitted.length } : {}),
+    ...(ignored.length ? { ignored_only_in_main: ignored.slice(0, 20) } : {}),
+    note: "新的工作目录从主线已提交的内容起步,这些在主线所在目录里有、那边看不到:任务用得上时,先在主线收尾提交,或在派活时写明到哪里读" };
+}
+
 // ---------- start ----------
 if (cmd === "start") {
   const goal = (opt.goal || "").trim();
@@ -163,6 +213,7 @@ if (cmd === "start") {
   }
   emit({
     status: "started", branch, task, worktree: where, checkpoint, created_worktree: !opt.here,
+    ...(unseenFrom(where) ? { not_in_worktree: unseenFrom(where) } : {}),
     opening: `这是「${task}」的工作目录(分支 ${branch})。先运行 catchup 再开始${goal ? `;目标:${goal}` : ""}。`,
     next: opt.here ? "在本会话中按目标开始工作" : `在 ${where} 打开一个新会话,把 opening 作为第一句话发给它`,
   });
@@ -353,9 +404,54 @@ function finishLanding(ck, recheckSkipped) {
   });
 }
 
+// 在主线所在目录里并入一条分支:真正的合并,停在提交之前,由照主线做的 wrapup 提交
+function landFromCanonical() {
+  if (opt.finish) usage("在主线所在目录并入分支不用 --finish:合并后照主线 wrapup,那次提交就是合并提交");
+  if (opt.abort) {
+    if (pos.length) usage("land --abort 不带分支名");
+    if (!merging()) emit({ status: "nothing_to_abort" });
+    const r = git(["merge", "--abort"]);
+    emit(r.status === 0 ? { status: "aborted" } : { status: "error", error: r.err }, r.status === 0 ? 0 : 1);
+  }
+  if (pos.length !== 1) usage("在主线所在目录并入分支:land <分支>");
+  const name = pos[0], isBranch = Boolean(ok(["rev-parse", "--verify", "-q", `refs/heads/${name}^{commit}`]));
+  const target = isBranch ? `refs/heads/${name}` : name;
+  const head = (ok(["rev-parse", "--verify", "-q", `${target}^{commit}`]) || "").trim();
+  if (!head || name === canonical) blocked([head ? "is_canonical" : "branch_missing"], { branch: name });
+  if (merging()) blocked(["merge_in_progress"], { next: "有进行中的合并:解决冲突并 git add 后照主线 wrapup 收尾,或用 task.mjs land --abort 撤销" });
+  if (git(["merge-base", "--is-ancestor", head, "HEAD"]).status === 0) emit({ status: "nothing_to_land", branch: name, next: "这条分支没有主线之外的改动,不需要合并" });
+  const base = (ok(["merge-base", "HEAD", head]) || "").trim();
+  if (!base) blocked(["no_merge_base"], { branch: name });
+  const z = (args) => (ok(args) || "").split("\0").filter(Boolean);
+  const staged = z(["diff", "--cached", "--name-only", "--no-renames", "-z"]);
+  const incoming = z(["diff", "--name-only", "--no-renames", "-z", base, head, "--"]);
+  const overlap = z(["diff", "--name-only", "--no-renames", "-z", "HEAD", "--"]).filter((f) => incoming.includes(f));
+  if (staged.length || overlap.length) blocked(["canonical_worktree_dirty"], { files: (overlap.length ? overlap : staged).slice(0, 20),
+    next: "主线所在目录有已暂存的改动,或没提交的改动与这条分支改到同一批文件:先照常 wrapup 提交,再运行 task.mjs land <分支>" });
+  guardOverwrite(root, base, head);
+  // 那条分支的目录里还有没提交的改动时,它们不在这次合并里:报出来,由合并的一方判断
+  const wt = isBranch ? worktrees().find((w) => w.branch === name) : null;
+  const left = wt && existsSync(wt.path) ? lines(gitIn(wt.path)(["status", "--porcelain"]).out).length : 0;
+  const m = git(["-c", "merge.conflictStyle=zdiff3", "merge", "--no-ff", "--no-commit", "-q", target]);
+  let conflicts = unresolved();
+  const autoResolved = conflicts.includes(PROJECT) && resolveRecent() ? [`${PROJECT}「最近决策」`] : [];
+  conflicts = unresolved();
+  if (!merging()) emit({ status: "error", error: m.err || m.out.trim() || `git merge exited ${m.status}`, branch: name }, 1);
+  const task = findCheckpoint(root, "Task", target);
+  emit({
+    status: conflicts.length ? "conflict" : "merging", branch: name, head: head.slice(0, 12), ...(task ? { task: task.value } : {}),
+    ...(conflicts.length ? { conflicts } : {}), ...(autoResolved.length ? { auto_resolved: autoResolved } : {}),
+    incoming_pending_decisions: pendingDecisions(root, head),
+    ...(left ? { branch_worktree_uncommitted: left, branch_worktree: wt.path, branch_note: "那条分支的目录里还有没提交的改动,不在这次合并里" } : {}),
+    next: `${conflicts.length ? "冲突块中 ||||||| 之后是原文:按两边意图解决后 git add;该由那条分支自己处理时用 task.mjs land --abort 撤销,请它的会话先 task.mjs sync。解决后," : "合并已开始、还没提交:"}照主线 wrapup 收尾(范围里已含并进来的改动:检查联动、更新 PROJECT 状态与阅读入口,「待提交」里并进来的决策一起迁出),decisions.mjs apply --commit 的那次提交就是合并提交,之后照常推进 synced;放弃用 task.mjs land --abort`,
+  });
+}
+
 if (cmd === "land") {
-  if (pos.length) usage("land 不带分支名:在要并进主线的分支的 worktree 中运行");
-  if (!current || current === canonical) blocked([current ? "on_canonical" : "detached_head"], { next: "主线上照常 wrapup 即可" });
+  if (current && current === canonical && (pos.length || opt.abort)) landFromCanonical();
+  if (opt.abort) usage("land --abort 只用于在主线所在目录里开始的合并;分支上放弃同步用 task.mjs sync --abort");
+  if (pos.length) usage("在分支自己的目录里 land 不带分支名;带分支名的写法在主线所在目录里运行");
+  if (!current || current === canonical) blocked([current ? "on_canonical" : "detached_head"], { next: "主线自己的改动照常 wrapup;要在这里并入某条分支,运行 task.mjs land <分支>" });
   if (merging()) blocked(["merge_in_progress"], { next: "有进行中的合并:解决冲突后运行 task.mjs sync --continue,再运行 task.mjs land" });
   if (opt.finish) {
     if (dirtyTracked().length) blocked(["dirty_worktree"], { next: "有未提交的改动:运行 task.mjs land(会先把它们提交为检查点)" });
@@ -410,34 +506,6 @@ function cameFrom(w, ref) {
   const own = log(w.path, "HEAD");
   const arrived = own.find((e, i) => e.hash !== own[i + 1]?.hash);
   return Boolean(arrived) && log(root, ref).some((e) => e.key === arrived.key);
-}
-
-// worktree 里被忽略、又只在那里有的文件,按最上层目录归类;读不出清单时返回 null。
-// 不算的:装依赖或运行时自动生成的目录,符号链接(删的只是链接),主目录同一位置有相同内容的
-const REGENERATED = new Set(["node_modules", ".venv", "__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache", ".DS_Store", "Thumbs.db"]);
-const COMPARE_LIMIT = 100 * 1024 * 1024; // 更大的文件不逐字节比较,当作只在那里有
-function ignoredOnlyHere(dir, mainDir) {
-  const r = gitIn(dir)(["ls-files", "--others", "--ignored", "--exclude-standard", "-z"]);
-  if (r.status !== 0) return null;
-  const spare = (file) => {
-    try {
-      const here = path.join(dir, file), there = path.join(mainDir, file), a = lstatSync(here);
-      if (a.isSymbolicLink()) return true;
-      const b = lstatSync(there);
-      return a.isFile() && b.isFile() && a.size === b.size && a.size <= COMPARE_LIMIT && readFileSync(here).equals(readFileSync(there));
-    } catch { return false; }
-  };
-  const groups = new Map();
-  for (const file of r.out.split("\0").filter(Boolean)) {
-    const parts = file.split("/");
-    if (parts.some((x) => REGENERATED.has(x)) || spare(file)) continue;
-    const key = parts.length > 1 ? `${parts[0]}/` : file;
-    const g = groups.get(key) || { path: key, files: 0, examples: [] };
-    g.files += 1;
-    if (g.examples.length < 3) g.examples.push(file);
-    groups.set(key, g);
-  }
-  return [...groups.values()].sort((a, b) => (a.path < b.path ? -1 : 1));
 }
 
 if (cmd === "close") {

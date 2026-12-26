@@ -5,7 +5,8 @@
 //                                   本 worktree「待提交」里的决策(pending_decisions)
 //       node scope.mjs --overview → 另加最近 15 条提交标题(沿 first-parent:一次并进主线只占一行,被合并进来的分支提交不逐条列出)、
 //                                   本 worktree「待提交」里的决策(pending_decisions)、目录一层清单、分支状态(当前分支的任务检查点与和主线的关系,
-//                                   其他分支的任务、领先 / 落后、是否已全部进主线、未提交改动、还没进主线的决策)、推送异常;
+//                                   其他分支的任务(任务名、进度、还剩、待定,取自各自最近的检查点)、领先 / 落后、是否已全部进主线、未提交改动、还没进主线的决策)、推送异常;
+//                                   「待定」是那条分支留给别的会话或用户来定、来接的事(to_decide),摘要里逐条列出;
 //                                   已进主线、没检出在任何 worktree 里却还留着的分支(merged_branches,没有则不给);
 //                                   不变式的提醒:分支有主线之外的提交却找不到检查点(handoff_missing,如 rebase 之后),
 //                                   与别的分支共有还没进主线的提交(shares_unmerged_with,分支之间直接合并过,对方的决策会被一起带进主线);
@@ -23,7 +24,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, openSync, readSync, closeSync, lstatSync, readlinkSync, readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { LINKAGE, parseLinkage, ruleHits, notChecked } from "./linkage.mjs";
-import { taskState as taskStateAt, remainingLine, pendingDecisions, pendingIn, leadingComments, gitAtLeast } from "./checkpoints.mjs";
+import { taskState as taskStateAt, remainingLine, taskLine, pendingDecisions, pendingIn, leadingComments, gitAtLeast } from "./checkpoints.mjs";
 import { failuresSinceSelfcheck } from "./hook-trace.mjs";
 
 // --help 只打印开头这段说明,不做任何改动;不认识的参数报错且不执行
@@ -222,12 +223,19 @@ function branchInfo(canonical, current, worktreeOf) {
       uncommitted = r.status === 0 ? lines(r.stdout).length : null;
     }
     return { branch: b, worktree: wt, last_commit: (git(["log", "-1", "--format=%s", ref]) || "").trim(),
-      task: task ? { name: task.name, remaining: remainingLine(task.message), commits_since_checkpoint: task.commits_since_checkpoint.length } : null,
+      task: task ? { name: task.name, ...(taskLine(task.message, "进度") ? { progress: taskLine(task.message, "进度") } : {}), remaining: remainingLine(task.message),
+        ...(toDecide(task.message) ? { to_decide: toDecide(task.message) } : {}), commits_since_checkpoint: task.commits_since_checkpoint.length } : null,
       merged, uncommitted, pending_decisions: merged ? [] : pendingDecisions(root, ref),
       handoff_missing: handoffMissing(b, task), shares_unmerged_with: shares(b),
       ...relation(ref, canonicalRef, false) };
   });
   return info;
+}
+
+// 检查点里的「待定」:写了「无」或没写都当作没有
+function toDecide(message) {
+  const v = taskLine(message, "待定");
+  return v && !/^(无|没有|none)[。.]?$/i.test(v) ? v : null;
 }
 
 function overviewInfo(guard) {
@@ -244,6 +252,8 @@ function overviewInfo(guard) {
     else if (l === "detached" && path.resolve(wt) !== path.resolve(root)) detached.push(wt);
   }
   if (detached.length) anomalies.push({ kind: "detached_worktrees", items: detached });
+  // 本目录停在合并中(在主线所在目录并入分支时会话断了,或同步没做完):接手的会话要先知道
+  if (git(["rev-parse", "-q", "--verify", "MERGE_HEAD"])) anomalies.push({ kind: "merge_in_progress", unresolved: lines(git(["diff", "--name-only", "--diff-filter=U"])) });
   const upstream = (git(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]) || "").trim();
   if (upstream) {
     const [behind, ahead] = (git(["rev-list", "--left-right", "--count", "@{u}...HEAD"]) || "0 0").trim().split(/\s+/).map(Number);
@@ -387,6 +397,7 @@ function summary(out) {
     const done = out.other_branches.filter((b) => b.merged).length;
     s.push(`其他分支 ${out.other_branches.length} 个${done ? `(${done} 个已全部进主线)` : ""}:${out.other_branches.map((b) => b.branch).join("、")}`);
   }
+  for (const b of out.other_branches || []) if (!b.merged && b.task?.to_decide) s.push(`${b.branch} 待定:${b.task.to_decide}`);
   if (out.merged_branches?.length) {
     const m = out.merged_branches, show = m.slice(0, 10).join("、") + (m.length > 10 ? ` 等` : "");
     s.push(`已进主线还留着的分支 ${m.length} 个:${show}(不再用时可用 task.mjs close 收工)`);

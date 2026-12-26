@@ -446,6 +446,85 @@ try {
   assert.doesNotMatch(mergedText,/(?<!\r)\n|<<<<<<<|=======|>>>>>>>/);
   assert(mergedText.includes("主线标题") && mergedText.includes("分支标题") && mergedText.includes("主线有新进展"));
 
+  // ---------- 在主线所在目录里并入一条分支(land <分支>) ----------
+  {
+  const m = fs.mkdtempSync(path.join(os.tmpdir(), "pck-main-land-"));
+  temps.push(m, `${m}.worktrees`);
+  run("git", ["init", "-q", "-b", "main", m]);
+  for (const [k, v] of [["user.name", "Fixture"], ["user.email", "fixture@example.invalid"], ["core.autocrlf", "false"], ["projectConsistency.canonicalBranch", "main"]]) git(m, "config", k, v);
+  write(m, "PROJECT.md", project([]));
+  write(m, "底稿.md", draft("口径 A", "来源 X"));
+  write(m, ".gitignore", "资料/\n");
+  git(m, "add", "-A");
+  git(m, "commit", "-qm", "初始");
+  git(m, "update-ref", "refs/pck/synced", "HEAD");
+  // 子会话在分支上做完、留了检查点(带一条待提交的决策),会话已经不在;主线这边另有一次不相干的提交
+  const sub = task(m, ["start", "task/子", "--goal", "写附录"]).worktree;
+  write(sub, "附录.md", "附录\n");
+  withPending(sub, ["- 2026-09-03 · 决策 2:加附录", "  - 决定:加。"]);
+  git(sub, "add", "-A");
+  node(sub, "decisions.mjs", ["apply", "--commit", "--title", "附录写完", "--progress", "写完", "--remaining", "无", ...co]);
+  write(m, "主线.md", "主线\n");
+  git(m, "add", "-A");
+  git(m, "commit", "-qm", "主线上的另一件事");
+  // 主线所在目录有已暂存的改动:拒绝,什么都没动
+  write(m, "暂存.md", "x\n");
+  git(m, "add", "暂存.md");
+  assert.equal(task(m, ["land", "task/子"], 3).blockers[0], "canonical_worktree_dirty");
+  git(m, "rm", "-q", "--cached", "暂存.md");
+  fs.rmSync(path.join(m, "暂存.md"));
+  // 干净时:开始合并、停在提交之前;没提交的无关改动留着
+  write(m, "主线.md", "主线\n还在改\n");
+  const ml = task(m, ["land", "task/子"]);
+  assert.equal(ml.status, "merging", JSON.stringify(ml));
+  assert.equal(ml.task, "task/子");
+  assert.deepEqual(ml.incoming_pending_decisions, ["2026-09-03 · 决策 2:加附录"]);
+  assert.equal(exists(m, "MERGE_HEAD"), true);
+  assert.equal(node(m, "scope.mjs", ["--overview"]).anomalies.some((x) => x.kind === "merge_in_progress"), true, "概览报出停在合并中");
+  assert.equal(task(m, ["land", "task/子"], 3).blockers[0], "merge_in_progress");
+  // 照主线 wrapup:这次提交就是合并提交,决策一起迁出
+  git(m, "checkout", "--", "主线.md");
+  const mc = node(m, "decisions.mjs", ["apply", "--commit", "--title", "并入附录", ...co]);
+  assert.equal(mc.committed, true, JSON.stringify(mc));
+  assert.equal(git(m, "rev-list", "--parents", "-n", "1", "HEAD").split(" ").length, 3, "两个父提交");
+  assert.equal(rev(m, "HEAD^2"), rev(m, "task/子"));
+  assert.match(git(m, "log", "-1", "--format=%B"), /Decision: 2/);
+  assert.equal(read(m, "附录.md"), "附录\n");
+  assert.equal(exists(m, "MERGE_HEAD"), false);
+  assert.equal(node(m, "synced-guard.mjs", ["advance"]).status, "advanced");
+  assert.equal(node(m, "scope.mjs", ["--overview"]).other_branches.find((x) => x.branch === "task/子").merged, true);
+  assert.equal(task(m, ["land", "task/子"]).status, "nothing_to_land");
+  assert.equal(task(m, ["close", "task/子"]).status, "closed");
+  // 冲突:报出冲突文件,可以在这里解决,也可以撤销
+  const c1 = task(m, ["start", "task/冲突"]).worktree;
+  write(c1, "底稿.md", draft("口径 B", "来源 X"));
+  git(c1, "commit", "-qam", "分支改口径");
+  write(m, "底稿.md", draft("口径 C", "来源 X"));
+  git(m, "commit", "-qam", "主线改口径");
+  const mainBefore = rev(m, "main");
+  const mcf = task(m, ["land", "task/冲突"]);
+  assert.equal(mcf.status, "conflict");
+  assert.deepEqual(mcf.conflicts, ["底稿.md"]);
+  assert.equal(task(m, ["land", "--abort"]).status, "aborted");
+  assert.equal(rev(m, "main"), mainBefore);
+  assert.equal(git(m, "status", "--porcelain"), "");
+  assert.equal(task(m, ["land", "--abort"]).status, "nothing_to_abort");
+  // 被忽略的本地同名文件:拦下,不开始合并;没有分支名时可以给提交号
+  const c2 = task(m, ["start", "task/纳入"]).worktree;
+  write(c2, "资料/表.csv", "分支的\n");
+  git(c2, "add", "-f", "资料/表.csv");
+  git(c2, "commit", "-qm", "纳入表");
+  write(m, "资料/表.csv", "本机的\n");
+  assert.equal(task(m, ["land", "task/纳入"], 3).blockers[0], "would_overwrite_untracked");
+  assert.equal(exists(m, "MERGE_HEAD"), false);
+  fs.rmSync(path.join(m, "资料/表.csv"));
+  assert.equal(task(m, ["land", rev(m, "task/纳入")]).status, "merging");
+  assert.equal(task(m, ["land", "--abort"]).status, "aborted");
+  // 用法:分支目录里不带分支名;不存在的分支
+  assert.equal(task(c2, ["land", "task/冲突"], 2).status, "error");
+  assert.equal(task(m, ["land", "没有这条"], 3).blockers[0], "branch_missing");
+
+  }
   console.log("并行生命周期测试通过");
 } finally {
   for (const t of temps) fs.rmSync(t, { recursive: true, force: true });

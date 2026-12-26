@@ -2,7 +2,7 @@
 name: project-consistency-installer
 description: Fetch Recensio (formerly Project Consistency Kit) from a trusted local source or its verified clean GitHub Release, then safely integrate or upgrade PROJECT.md, AGENTS.md, the CLAUDE.md adapter, catchup and wrapup repository Skills, linkage rules, and hooks without silently overwriting project content. Use when the user asks to check Recensio installations in specified projects or to install, migrate, or update the mechanism in the current project.
 metadata:
-  version: "2.2.1"
+  version: "2.3.0"
 ---
 
 <!-- 一致性机制 version: 2026-12-26 -->

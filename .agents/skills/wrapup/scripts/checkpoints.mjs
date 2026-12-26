@@ -53,9 +53,15 @@ export function remainingLine(message) {
   return l ? l.trim() : null;
 }
 
-// 检查点说明里的「目标:」「进度:」「还剩:」三行,没有则空数组;自动检查点沿用它们
+// 检查点说明里的「目标:」「进度:」「还剩:」「待定:」几行,没有则空数组;自动检查点沿用它们
 export function taskLines(message) {
-  return (message || "").split("\n").filter((x) => /^\s*(目标|进度|还剩)\s*[:：]/.test(x)).map((x) => x.trim());
+  return (message || "").split("\n").filter((x) => /^\s*(目标|进度|还剩|待定)\s*[:：]/.test(x)).map((x) => x.trim());
+}
+
+// 其中一行冒号后的内容(label 为「进度」「待定」等),没有则 null
+export function taskLine(message, label) {
+  const l = taskLines(message).find((x) => x.startsWith(label));
+  return l ? l.replace(/^\S+?\s*[:：]\s*/, "").trim() : null;
 }
 
 // 某个提交里 PROJECT.md「待提交」区的决策首行(还没进主线的决策),读不到则空数组
