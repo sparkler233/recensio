@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 一致性机制 version: 2026-12-26
+// 一致性机制 version: 2026-12-28
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -580,6 +580,39 @@ try {
   }
   git(growthRepo,"update-ref","refs/pck/synced","HEAD");
   assert.equal(json(growthRepo,scope).hints?.growth,undefined);
+
+  // 14. 可能已不成立的条目,只列不改:「总体状态」里 30 天没动过的行(新提交、未提交的不算)、PROJECT 里指向不存在路径的链接与反引号路径
+  // (有效路径、网址、锚点、命令、ref、通配、占位符不算)、触发路径对不上任何文件的联动规则;都没有时不给 hints
+  const ex = createRepo([]);
+  const exProject = (status, entries) => fs.writeFileSync(path.join(ex, "PROJECT.md"),
+    project([], []).replace("## 关键决策", `## 二、总体状态\n\n${status.join("\n")}\n\n## 阅读入口\n\n${entries.join("\n")}\n\n## 关键决策`));
+  const exRule = (name, trigger) => [`### ${name}`, "", `**触发**:${trigger}`, "**动作**:核对。", ""];
+  const exLinkage = (...rules) => fs.writeFileSync(path.join(ex, "一致性机制", "文件联动目录.md"), ["# 文件联动目录", "", "## 项目联动关系", "", ...rules.flat()].join("\n"));
+  fs.mkdirSync(path.join(ex, "docs", "子目录"), { recursive: true });
+  fs.mkdirSync(path.join(ex, "一致性机制"));
+  fs.writeFileSync(path.join(ex, "docs", "a.md"), "a\n");
+  fs.writeFileSync(path.join(ex, "docs", "子目录", "b c.md"), "b\n");
+  const validEntries = ["- 见 [a](docs/a.md)、[b](docs/%E5%AD%90%E7%9B%AE%E5%BD%95/b%20c.md#节)、[官网](https://example.invalid/x)、[本页](#二总体状态)",
+    "- 目录 `docs/子目录/`、文件 `docs/a.md`、`./docs/a.md:3`,命令 `git log --grep=决策`、`refs/pck/synced`、`docs/*.md`、`docs/<名字>.md`"];
+  const validRules = [exRule("文档", "`docs/a.md` 变化。"), exRule("通配", "`docs/*.md` 变化。"), exRule("子目录", "`docs/子目录/` 变化。"), exRule("纯文字", "新增顶层目录。")];
+  exProject(["- 当前:刚写的状态"], validEntries);
+  exLinkage(...validRules);
+  git(ex, "add", "-A");
+  git(ex, "commit", "-qm", "有效的入口");
+  assert.equal(json(ex, scope).hints, undefined, "都不成立时不给 hints");
+  exProject(["- 当前:刚写的状态", "- 旧状态:六十天前写的"], validEntries);
+  commitAll(ex, "旧状态", `${Math.floor(Date.now() / 1000) - 60 * 86400} +0000`);
+  exProject(["- 当前:刚写的状态", "- 旧状态:六十天前写的", "- 未提交的状态"],
+    [...validEntries, "- [坏链接](docs/没有.md#节)、[不是目录](docs/a.md/)、`docs/丢失.md`、`docs/子目录/没有/`"]);
+  exLinkage(...validRules, exRule("旧目录 → 对账", "`legacy/` 或 `old/gone.md` 变化。"));
+  const exHints = json(ex, scope).hints;
+  assert.deepEqual(exHints.stale_status.map((x) => x.line), ["- 旧状态:六十天前写的"], JSON.stringify(exHints));
+  assert.ok(exHints.stale_status[0].days >= 60, JSON.stringify(exHints.stale_status));
+  assert.deepEqual(exHints.broken_entries, ["docs/没有.md", "docs/a.md/", "docs/丢失.md", "docs/子目录/没有/"]);
+  assert.deepEqual(exHints.stale_linkage, ["旧目录 → 对账"]);
+  git(ex, "rm", "-q", "--cached", "PROJECT.md");
+  git(ex, "commit", "-qm", "不再跟踪 PROJECT");
+  assert.equal(json(ex, scope).hints.stale_status, undefined, "PROJECT 未跟踪时不给,也不报错");
 
   console.log("wrapup scripts tests passed");
 } finally {

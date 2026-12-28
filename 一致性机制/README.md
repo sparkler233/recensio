@@ -1,6 +1,6 @@
 # 一致性机制 —— 套件仓库的机制索引
 
-<!-- 一致性机制 version: 2026-12-26 -->
+<!-- 一致性机制 version: 2026-12-28 -->
 
 > 本文件是套件仓库的内部索引,给维护者看,2.0 起不再装进用户项目(决策 77)。用户项目里机制怎么运行见 [`运行规则.md`](运行规则.md);设计动机见 [`机制设计说明.md`](机制设计说明.md)。
 
@@ -30,9 +30,10 @@
 | 文件 | 实际位置 | 为什么不能进 `一致性机制/` |
 |------|----------|----------------------|
 | catchup / wrapup 行为正本 | `.agents/skills/catchup/`、`.agents/skills/wrapup/` | Codex 与兼容 Harness 从仓库级 Skill 发现;Claude Code 命令也转发到这里 |
-| wrapup 脚本 | `.agents/skills/wrapup/scripts/`(`scope.mjs`、启动静态检查 `startup-check.mjs` 及其联动匹配 `linkage.mjs`、`decisions.mjs`、`synced-guard.mjs`、并行的 `task.mjs`,检查点找法 `checkpoints.mjs`) | Skill 随附的机械步骤;guard 独占 `synced` 的状态迁移,并进主线时由 `task.mjs land --finish` 在主线前进后推进 |
+| wrapup 脚本 | `.agents/skills/wrapup/scripts/`(范围与整理线索 `scope.mjs`、启动静态检查 `startup-check.mjs` 及其联动匹配 `linkage.mjs`、`decisions.mjs`、`synced-guard.mjs` 与共享的指针模块 `synced-ref.mjs`、并行的 `task.mjs`,检查点找法 `checkpoints.mjs`;失败留痕 `hook-trace.mjs` 见下一行) | Skill 随附的机械步骤;`synced` 只经 `synced-ref.mjs` 更新,普通收尾由 guard 推进,并进主线时由 `task.mjs land --finish` 在主线前进后推进 |
 | hook 逻辑 | `.agents/hooks/`(`parallel-notice.mjs` 每轮提示、`compact-reminder.mjs` 压缩后提醒、`context-hint.mjs` 用量提示(只接 Claude Code);`run-hook.ps1` 为 Windows Codex 薄适配器;`selfcheck.mjs` 为 hook 自检;失败留痕在 wrapup 的 `scripts/hook-trace.mjs`) | 宿主接线指向固定 ASCII 路径的跨平台 Node 脚本 |
 | 整理细则 | `.agents/skills/wrapup/references/document-maintenance.md` | 只在明确要求整理时由 wrapup 读取 |
+| 新项目模板 | `templates/`(PROJECT、AGENTS、联动目录的骨架) | 安装器与绿地初始化从这里生成项目自己的入口文件;不拷本仓库的实况 |
 | 安装器行为正本 | `skills/project-consistency-installer/`(含获取脚本、文件计划与执行脚本、历史文件校验值和迁移细则) | skills.sh 分发，支持只读比对与逐项目升级，不进入用户项目 |
 | 干净分发白名单 | `distribution/manifest.txt` | 发布边界独立于源码目录,新增产品文件需显式评审 |
 | GitHub 公开范围 | `distribution/public-paths.txt`、`scripts/publish-public.sh` | 本仓库是内部工作仓库;公开版历史按白名单由脚本生成,内部文档与实验不公开;生成后按只放在本机的私人信息词表检查新增提交的说明与改动 |

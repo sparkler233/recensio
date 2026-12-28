@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 一致性机制 version: 2026-12-26
+// 一致性机制 version: 2026-12-28
 // 一次输出 catchup / wrapup 需要的 Git 范围,JSON 格式,模型直接取值,不再抄写哈希。开头的 summary 是几行人读的摘要,细节在后面的字段。
 // 用法:node scope.mjs            → 基线、基线后提交、改动清单、工作区(含未跟踪文件摘要;三类条目都有 status,未跟踪为 ?)、
 //                                   本 worktree「待提交」里的决策(pending_decisions)
@@ -15,13 +15,15 @@
 // --overview 可加 --host codex|claude|unknown,另给 startup_check:只读检查必要文件与当前宿主项目级接线;不执行 hook、不证明宿主已信任或运行。
 // 默认模式另给 hints:整理线索,只供模型判断是否提醒整理——本次涉及的文档中大量重复的行(表格行、代码块、分隔线不算)、
 // 没有被任何文档引用的文档(`_manifest.md` 不算)、PROJECT「总体状态」与 AGENTS.md 自上次整理以来涨了多少、本次是否只增未删(growth);
+// 可能已不成立、只列不改的条目:「总体状态」里 30 天没动过的行(stale_status)、PROJECT 里指向不存在路径的链接与反引号路径(broken_entries)、
+// 触发路径对不上任何文件的联动规则(stale_linkage);
 // 以及 linkage:本次范围(基线后已提交与工作区改动)按路径命中的联动规则 rules_hit,和脚本判断不全、要模型自行判断的
 // rules_not_checked(触发里没有路径,或还有文字条件而按路径没命中);是否成立、要不要改由模型按规则原文判断
 
 import process from "node:process";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { existsSync, openSync, readSync, closeSync, lstatSync, readlinkSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, openSync, readSync, closeSync, lstatSync, statSync, readlinkSync, readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { LINKAGE, parseLinkage, ruleHits, notChecked } from "./linkage.mjs";
 import { taskState as taskStateAt, remainingLine, taskLine, pendingDecisions, pendingIn, leadingComments, gitAtLeast } from "./checkpoints.mjs";
@@ -283,15 +285,19 @@ function proseLines(s) {
 // 沿 first-parent 往回看最近 GROWTH_LOOKBACK 次改动,涨了 GROWTH_MIN 字以上、且本次改过时才给;本次就在整理时不给。
 // only_added_this_time:本次(基线之后)只加了行、没删也没改
 const GROWTH = [{ file: "PROJECT.md", section: "总体状态" }, { file: "AGENTS.md" }], GROWTH_MIN = 3000, GROWTH_LOOKBACK = 60, TRIMMED = 0.9;
+const level = (l) => (l.match(/^(#{1,6})\s/) || [, ""])[1].length;
+function sectionRange(rows, name) { // 标题行到下一个同级或更高标题(不含);找不到为 null
+  const start = rows.findIndex((l) => level(l) >= 2 && l.includes(name));
+  if (start < 0) return null;
+  const end = rows.findIndex((l, i) => i > start && level(l) && level(l) <= level(rows[start]));
+  return [start, end < 0 ? rows.length : end];
+}
 function sectionText(s, name) {
   if (s === null) return null;
   s = s.replace(/\r\n/g, "\n");
   if (!name) return s;
-  const rows = s.split("\n"), level = (l) => (l.match(/^(#{1,6})\s/) || [, ""])[1].length;
-  const start = rows.findIndex((l) => level(l) >= 2 && l.includes(name));
-  if (start < 0) return null;
-  const end = rows.findIndex((l, i) => i > start && level(l) && level(l) <= level(rows[start]));
-  return rows.slice(start, end < 0 ? rows.length : end).join("\n");
+  const rows = s.split("\n"), r = sectionRange(rows, name);
+  return r ? rows.slice(...r).join("\n") : null;
 }
 function blobs(specs) { // 一次 cat-file 取多个版本;取不到的为 null
   if (!specs.length) return [];
@@ -330,6 +336,52 @@ function growthHints(text, base) {
   }
   return out;
 }
+// 可能已不成立的条目,只列出、不改;删不删由模型和用户定
+// 「总体状态」里 STALE_DAYS 天以上没动过的行(按 git blame 的作者时间;未提交的行算新的),最老的在前
+const STALE_DAYS = 30;
+function staleStatus(s) {
+  const rows = (s || "").replace(/\r\n/g, "\n").split("\n"), r = sectionRange(rows, "总体状态");
+  const last = Math.min(r ? r[1] : 0, rows.length - (rows[rows.length - 1] === "" ? 1 : 0)); // 1 起算的最后一行
+  if (!r || last < r[0] + 2) return [];
+  const now = Date.now() / 1000, found = [];
+  let sha = "", time = now;
+  for (const l of lines(git(["blame", "--line-porcelain", "-L", `${r[0] + 2},${last}`, "--", "PROJECT.md"]))) {
+    if (l.startsWith("\t")) {
+      const t = l.slice(1).trim(), days = Math.floor((now - time) / 86400);
+      if (t && !level(t) && !/^0+$/.test(sha) && days > STALE_DAYS) found.push({ line: t.slice(0, 80), days });
+    } else if (/^[0-9a-f]{40,64} /.test(l)) sha = l.slice(0, l.indexOf(" "));
+    else if (l.startsWith("author-time ")) time = Number(l.slice(12));
+  }
+  return found.sort((a, b) => b.days - a.days).slice(0, 3);
+}
+// PROJECT 里指向不存在路径的条目:链接目标(网址、锚点不算),和首段在仓库根下存在的反引号路径(命令、ref、通配、占位符不算);末尾 / 指目录
+function brokenEntries(s) {
+  const body = (s || "").replace(/\r\n?/g, "\n").replace(/^(```|~~~)[^\n]*\n[\s\S]*?^\1[^\n]*$/gm, ""); // 代码块里的示例不算
+  const at = (p) => { try { return statSync(path.join(root, p)); } catch { return null; } };
+  const targets = [];
+  for (const [, t] of body.replace(/`[^`\n]*`/g, " ").matchAll(/\]\(\s*(<[^>\n]*>|[^)\s]+)/g)) {
+    const raw = t.replace(/^<|>$/g, "").split("#")[0];
+    if (!raw || /^[a-z][\w+.-]*:|^\/\//i.test(raw)) continue;
+    try { targets.push(decodeURIComponent(raw)); } catch { targets.push(raw); }
+  }
+  for (const [, t] of body.matchAll(/`([^`\n]+)`/g)) {
+    const p = t.trim().replace(/\\/g, "/").replace(/^\.\//, "").replace(/:\d+(-\d+)?$/, "");
+    if (/[\s*?<>{}$|()="'…]|\.\.\.|YYYY|XXX/.test(p) || p.startsWith(".git/")) continue;
+    const first = p.split("/")[0];
+    if (first && first !== ".." && at(first)) targets.push(p);
+  }
+  const ok = (p) => { const st = at(p.replace(/\/+$/, "") || "."); return Boolean(st) && (!p.endsWith("/") || st.isDirectory()); };
+  return [...new Set(targets)].filter((p) => !ok(p)).slice(0, 10);
+}
+// 联动规则的触发路径对不上任何文件(已跟踪与未忽略的未跟踪文件,匹配同 rules_hit)
+function staleLinkage() {
+  let l;
+  try { l = parseLinkage(readFileSync(path.join(root, LINKAGE), "utf8"), LINKAGE); } catch { return []; }
+  const files = fields(git(["ls-files", "-z", "--cached", "--others", "--exclude-standard"])).filter(Boolean);
+  if (!l.recognized || !files.length) return [];
+  const hit = new Set(ruleHits(l, files).map((h) => h.rule));
+  return l.rules.filter((r) => r.paths.length && !hit.has(r.rule)).map((r) => r.rule).slice(0, 10);
+}
 function hints(out) {
   const text = (rel) => { try { const s = readFileSync(path.join(root, rel), "utf8"); return s.includes("\u0000") ? null : s; } catch { return null; } };
   const md = lines(git(["ls-files", "*.md"])).filter((f) => !MECH.some((m) => f.startsWith(m)));
@@ -357,6 +409,10 @@ function hints(out) {
   if (repeated_lines.length) h.repeated_lines = repeated_lines.slice(0, 10);
   if (unreferenced_docs.length) h.unreferenced_docs = unreferenced_docs;
   if (growth.length) h.growth = growth;
+  const project = text("PROJECT.md"), stale_status = staleStatus(project), broken_entries = brokenEntries(project), stale_linkage = staleLinkage();
+  if (stale_status.length) h.stale_status = stale_status;
+  if (broken_entries.length) h.broken_entries = broken_entries;
+  if (stale_linkage.length) h.stale_linkage = stale_linkage;
   return Object.keys(h).length ? h : null;
 }
 

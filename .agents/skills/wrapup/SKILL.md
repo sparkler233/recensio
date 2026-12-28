@@ -3,7 +3,7 @@ name: wrapup
 description: Reconcile project records and necessary linkage within the branch-safe Git scope, then commit locally and report. Use for wrapup, project record synchronization or a repository checkpoint, and when the user says 收尾 or 并进主线 (merge a parallel branch into the main line); add document restructuring only when explicitly requested.
 ---
 
-<!-- 一致性机制 version: 2026-12-26 -->
+<!-- 一致性机制 version: 2026-12-28 -->
 
 默认在已有结构内完成必要记录和联动，不例行整理全项目。用户明确要求文档整理时，才读取 [文档整理细则](references/document-maintenance.md)，按其中的目的与范围提出整理计划，经用户确认后复用本流程执行与提交；有日常工作要收尾时，先完成日常提交，再整理并单独提交。没有要求整理时，看到可以整理的地方只在报告末尾提出(见第 5 节)，不扩大本次维护范围。
 
@@ -106,4 +106,4 @@ wrapup 结果
 
 “必要但未完成”不为空时，不得写“维护完成”；它不为空本身就阻止推进 synced，📌 行不必重复其中各项。主线上提交后，在报告之后原样贴出这次写入的提交说明(`git log -1 --format=%B`)，不改写、不只给标题。
 
-收尾过程中顺带注意到文档可以整理的地方(不准确、不好找、重复或过碎，见整理细则的目的)，或 `scope.mjs` 输出了 `hints`(大量重复的行、没有被任何文档引用的文档)并判断值得一提时，在报告末尾加“可以整理的地方”，列 1–3 条并各用一句话说明，问用户是否接着整理；不为此另行扫描，没有就不写。无需维护则直接说明。
+收尾过程中顺带注意到文档可以整理的地方(不准确、不好找、重复或过碎，见整理细则的目的)，或 `scope.mjs` 输出了 `hints`(如大量重复的行、没被引用的文档、很久没改的状态行、失效的入口或联动规则)并判断值得一提时，在报告末尾加“可以整理的地方”，列 1–3 条并各用一句话说明，问用户是否接着整理；不为此另行扫描，没有就不写。无需维护则直接说明。

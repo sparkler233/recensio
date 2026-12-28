@@ -1,4 +1,4 @@
-// 一致性机制 version: 2026-12-26
+// 一致性机制 version: 2026-12-28
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
